@@ -5536,6 +5536,12 @@ public class MessagesStorage extends BaseController {
     }
 
     public void emptyMessagesMedia(long dialogId, ArrayList<Integer> mids) {
+        // [mod] never empty media: this is the view-once/TTL destruction path. Keeping
+        // it a no-op also protects messages stored before this patch and pending
+        // delete-show-once tasks created by an older build.
+        if (BuildVars.MOD_ANTI_DELETE) {
+            return;
+        }
         storageQueue.postRunnable(() -> {
             SQLiteCursor cursor = null;
             SQLitePreparedStatement state = null;
@@ -12811,6 +12817,27 @@ public class MessagesStorage extends BaseController {
     }
 
     private void putMessagesInternal(ArrayList<TLRPC.Message> messages, boolean withTransaction, boolean doNotUpdateDialogDate, int downloadMask, boolean ifNoLastMessage, int mode, long threadMessageId) {
+        // [mod] strip restrictions on incoming messages before they are stored, so the
+        // stored copy (and any UI object sharing this TLRPC.Message) is treated as a
+        // normal message: noforwards off (local save/copy), media ttl_seconds off
+        // (view-once / timed photo, video, voice and round video become permanent and
+        // savable), message ttl/destroyTime off (secret-chat self-destruct timer for
+        // incoming messages). Outgoing messages are untouched, so sending view-once
+        // still works as before. Server-side expiry still applies to media that was
+        // never downloaded.
+        if (messages != null) {
+            for (TLRPC.Message message : messages) {
+                if (message != null && !message.out) {
+                    message.noforwards = false;
+                    if (message.media != null) {
+                        message.media.ttl_seconds = 0;
+                    }
+                    message.ttl = 0;
+                    message.destroyTime = 0;
+                    message.destroyTimeMillis = 0;
+                }
+            }
+        }
         if (messages != null) {
             ArrayList<TL_ephemeral.EphemeralMessage> ephemeralMessages = null;
             for (TLRPC.Message message : messages) {
@@ -15389,6 +15416,102 @@ public class MessagesStorage extends BaseController {
         }
     }
 
+
+    // [mod] Anti-delete: mark retained messages as deleted-by-peer in custom_params
+    // (both tables) without removing the rows or their files. Must run on storageQueue.
+    private void markRetainedAsDeletedByPeerInternal(long dialogId, ArrayList<Integer> mids) {
+        SQLitePreparedStatement state = null;
+        try {
+            for (int mid : mids) {
+                TLRPC.Message message = getMessageWithCustomParamsOnlyInternal(mid, dialogId);
+                message.deletedByPeer = true;
+                for (int i = 0; i < 2; i++) {
+                    state = database.executeFast(i == 0
+                            ? "UPDATE messages_v2 SET custom_params = ? WHERE mid = ? AND uid = ?"
+                            : "UPDATE messages_topics SET custom_params = ? WHERE mid = ? AND uid = ?");
+                    state.requery();
+                    NativeByteBuffer buffer = MessageCustomParamsHelper.writeLocalParams(message);
+                    if (buffer != null) {
+                        state.bindByteBuffer(1, buffer);
+                    } else {
+                        state.bindNull(1);
+                    }
+                    state.bindInteger(2, mid);
+                    state.bindLong(3, dialogId);
+                    state.step();
+                    state.dispose();
+                    state = null;
+                    if (buffer != null) {
+                        buffer.reuse();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            checkSQLException(e);
+        } finally {
+            if (state != null) {
+                state.dispose();
+            }
+        }
+    }
+
+    // [mod] Anti-delete for server delete updates (private/basic group key=0,
+    // channel/supergroup key=dialogId). Incoming messages (out=0, not Saved Messages)
+    // are retained and marked; own messages (deleted from another device) and
+    // unknown ids go through the normal deletion path. Must run on storageQueue.
+    // Returns dialog ids affected by the actual deletions, like markMessagesAsDeleted.
+    public ArrayList<Long> processPeerDeletedMessages(long key, ArrayList<Integer> messages, boolean deleteFiles) {
+        if (messages == null || messages.isEmpty()) {
+            return new ArrayList<>();
+        }
+        long selfId = getUserConfig().getClientUserId();
+        LongSparseArray<ArrayList<Integer>> retainedByDialog = new LongSparseArray<>();
+        ArrayList<Integer> toDelete = new ArrayList<>();
+        ArrayList<Integer> unknown = new ArrayList<>(messages);
+        SQLiteCursor cursor = null;
+        try {
+            String ids = TextUtils.join(",", messages);
+            if (key != 0) {
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, mid, out FROM messages_v2 WHERE mid IN(%s) AND uid = %d", ids, key));
+            } else {
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, mid, out FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0", ids));
+            }
+            while (cursor.next()) {
+                long uid = cursor.longValue(0);
+                int mid = cursor.intValue(1);
+                int out = cursor.intValue(2);
+                unknown.remove((Integer) mid);
+                if (out == 0 && uid != selfId) {
+                    ArrayList<Integer> mids = retainedByDialog.get(uid);
+                    if (mids == null) {
+                        mids = new ArrayList<>();
+                        retainedByDialog.put(uid, mids);
+                    }
+                    if (!mids.contains(mid)) {
+                        mids.add(mid);
+                    }
+                } else if (!toDelete.contains(mid)) {
+                    toDelete.add(mid);
+                }
+            }
+        } catch (Exception e) {
+            checkSQLException(e);
+        } finally {
+            if (cursor != null) {
+                cursor.dispose();
+            }
+        }
+        toDelete.addAll(unknown);
+        for (int a = 0, N = retainedByDialog.size(); a < N; a++) {
+            markRetainedAsDeletedByPeerInternal(retainedByDialog.keyAt(a), retainedByDialog.valueAt(a));
+        }
+        if (toDelete.isEmpty()) {
+            return new ArrayList<>();
+        }
+        ArrayList<Long> result = markMessagesAsDeletedInternal(key, toDelete, deleteFiles, 0, 0);
+        return result != null ? result : new ArrayList<>();
+    }
+
     public void markMessagesAsDeletedByRandoms(ArrayList<Long> messages) {
         if (messages.isEmpty()) {
             return;
@@ -15397,19 +15520,32 @@ public class MessagesStorage extends BaseController {
             SQLiteCursor cursor = null;
             try {
                 String ids = TextUtils.join(",", messages);
-                cursor = database.queryFinalized(String.format(Locale.US, "SELECT mid, uid FROM randoms_v2 WHERE random_id IN(%s)", ids));
+                // [mod] anti-delete in secret chats: peer deletes arrive as decrypted
+                // DeleteMessages actions with random_ids. Retain incoming (out=0)
+                // messages and mark them; only own messages are really deleted.
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT r.mid, r.uid, m.out FROM randoms_v2 as r LEFT JOIN messages_v2 as m ON m.mid = r.mid AND m.uid = r.uid WHERE r.random_id IN(%s)", ids));
                 LongSparseArray<ArrayList<Integer>> dialogs = new LongSparseArray<>();
+                LongSparseArray<ArrayList<Integer>> retainedDialogs = new LongSparseArray<>();
+                long selfId = getUserConfig().getClientUserId();
                 while (cursor.next()) {
                     long dialogId = cursor.longValue(1);
-                    ArrayList<Integer> mids = dialogs.get(dialogId);
+                    int mid = cursor.intValue(0);
+                    boolean incoming = !cursor.isNull(2) && cursor.intValue(2) == 0 && dialogId != selfId;
+                    LongSparseArray<ArrayList<Integer>> target = incoming ? retainedDialogs : dialogs;
+                    ArrayList<Integer> mids = target.get(dialogId);
                     if (mids == null) {
                         mids = new ArrayList<>();
-                        dialogs.put(dialogId, mids);
+                        target.put(dialogId, mids);
                     }
-                    mids.add(cursor.intValue(0));
+                    if (!mids.contains(mid)) {
+                        mids.add(mid);
+                    }
                 }
                 cursor.dispose();
                 cursor = null;
+                for (int a = 0, N = retainedDialogs.size(); a < N; a++) {
+                    markRetainedAsDeletedByPeerInternal(retainedDialogs.keyAt(a), retainedDialogs.valueAt(a));
+                }
                 if (!dialogs.isEmpty()) {
                     for (int a = 0, N = dialogs.size(); a < N; a++) {
                         long dialogId = dialogs.keyAt(a);

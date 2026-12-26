@@ -59927,6 +59927,7 @@ public class TLRPC {
         public long dialog_id; //custom
         public int ttl; //custom
         public int destroyTime; //custom
+        public boolean deletedByPeer; //custom [mod] anti-delete: peer deleted it, kept locally
         public long destroyTimeMillis; //custom
         public int layer; //custom
         public int seq_in; //custom

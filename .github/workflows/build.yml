@@ -1,0 +1,105 @@
+name: Build Telegram Pro (arm64 debug)
+
+# Builds the modified Telegram Android client (official 13.4.6 base + local patches).
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   TG_API_HASH       api_hash for api_id 33994260 (never commit it)
+#   KEYSTORE_BASE64   base64 of your own release.keystore (fixed signing key!)
+#   KEYSTORE_PASSWORD keystore password
+#   KEY_ALIAS         key alias inside the keystore
+#   KEY_PASSWORD      key password
+# Without the keystore secrets the build falls back to the dummy keystore shipped
+# in the repo: installable for a first test, but every later build signed with a
+# different key would require uninstalling (losing local anti-delete data).
+# Generate a keystore once, keep it backed up, and always build with the same one:
+#   keytool -genkeypair -v -keystore release.keystore -alias androidkey \
+#     -keyalg RSA -keysize 2048 -validity 10000
+#   base64 -w0 release.keystore   # -> KEYSTORE_BASE64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout (with submodules, shallow)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK 36 / NDK / CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Inject api_hash (from secret, never committed)
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if [ -z "$TG_API_HASH" ]; then
+            echo "::warning::TG_API_HASH secret is not set, using all-zero dummy hash. This APK only verifies compilation and CANNOT log in."
+            TG_API_HASH="00000000000000000000000000000000"
+          fi
+          # api_id 33994260 is already in BuildVars.java; only the hash is secret.
+          sed -i "s/REPLACE_WITH_API_HASH/$TG_API_HASH/" \
+            TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          grep -q "REPLACE_WITH_API_HASH" \
+            TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java && exit 1 || true
+
+      - name: Inject signing keystore (from secret, if provided)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > TMessagesProj/config/release.keystore
+            echo "Using provided keystore"
+          else
+            echo "::warning::KEYSTORE_BASE64 not set, using dummy keystore from repo (test only)"
+          fi
+
+      - name: Build arm64 debug APK (package org.telegram.messenger.beta)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          EXTRA=""
+          if [ -n "$KEYSTORE_PASSWORD" ]; then
+            EXTRA="-PRELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD -PRELEASE_KEY_ALIAS=$KEY_ALIAS -PRELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+          fi
+          ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace $EXTRA
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-pro-arm64-debug
+          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

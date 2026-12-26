@@ -229,6 +229,7 @@ public class MessageObject {
     public int dateKeyInt;
     public String monthKey;
     public boolean deleted;
+    public boolean deletedByPeer; // [mod] anti-delete marker, message stays visible
     public boolean deletedByThanos;
     public float audioProgress;
     public float forceSeekTo = -1;
@@ -2022,6 +2023,7 @@ public class MessageObject {
         localUserName = userName;
         messageText = formattedMessage;
         messageOwner = message;
+        deletedByPeer = message != null && message.deletedByPeer; // [mod]
         localChannel = isChannel;
         localSupergroup = supergroup;
         localEdit = edit;
@@ -2077,6 +2079,7 @@ public class MessageObject {
 
         currentAccount = accountNum;
         messageOwner = message;
+        deletedByPeer = message != null && message.deletedByPeer; // [mod]
         replyMessageObject = replyToMessage;
         eventId = eid;
         wasUnread = !messageOwner.out && messageOwner.unread;

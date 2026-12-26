@@ -1280,6 +1280,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     AnimatedTextView.AnimatedTextDrawable animatedInfoLayout2;
     StaticLayout loadingProgressLayout;
     private long loadingProgressLayoutHash;
+    // [mod] download speed display state
+    private long lastDownloadSpeedBytes;
+    private long lastDownloadSpeedTime;
+    private long downloadSpeedBps;
     private int infoX;
     int infoWidth;
 
@@ -15474,6 +15478,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     @Override
     public void onProgressDownload(String fileName, long downloadedSize, long totalSize) {
+        // [mod] estimate download speed from progress callbacks (EMA, >=500ms samples)
+        long now = System.currentTimeMillis();
+        if (lastDownloadSpeedTime == 0 || downloadedSize < lastDownloadSpeedBytes) {
+            lastDownloadSpeedBytes = downloadedSize;
+            lastDownloadSpeedTime = now;
+            downloadSpeedBps = 0;
+        } else if (now - lastDownloadSpeedTime >= 500) {
+            long instant = (downloadedSize - lastDownloadSpeedBytes) * 1000 / Math.max(1, now - lastDownloadSpeedTime);
+            downloadSpeedBps = downloadSpeedBps == 0 ? instant : (downloadSpeedBps * 2 + instant) / 3;
+            lastDownloadSpeedBytes = downloadedSize;
+            lastDownloadSpeedTime = now;
+        }
         float progress = totalSize == 0 ? 0 : Math.min(1f, downloadedSize / (float) totalSize);
         currentMessageObject.loadedFileSize = downloadedSize;
         createLoadingProgressLayout(downloadedSize, totalSize);
@@ -15586,13 +15602,16 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 str = String.format("%s / %s", AndroidUtilities.formatFileSize(loadedSize), totalStr);
             }
         }
+        // [mod] append download speed when known
+        String speedStr = downloadSpeedBps > 0 ? " \u00b7 " + AndroidUtilities.formatFileSize(downloadSpeedBps) + "/s" : "";
+        str = str + speedStr;
         w = (int) Math.ceil(Theme.chat_infoPaint.measureText(str));
         if (fullWidth && w > backgroundWidth - dp(48)) {
             int percent = (int) (Math.min(1f, loadedSize / (float) totalSize) * 100);
             if (percent >= 100) {
                 str = "100%";
             } else {
-                str = String.format(Locale.US, "%2d%%", percent);
+                str = String.format(Locale.US, "%2d%%", percent) + speedStr;
             }
             w = (int) Math.ceil(Theme.chat_infoPaint.measureText(str));
         }
@@ -15768,6 +15787,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             } else {
                 currentTimeString = TextUtils.concat(formatString(R.string.MessageScheduledRepeatSeconds, period), ", ", currentTimeString);
             }
+        }
+        if (currentMessageObject.deletedByPeer) {
+            // [mod] anti-delete marker next to the time
+            currentTimeString = TextUtils.concat("\u5df2\u64a4\u56de \u00b7 ", currentTimeString);
         }
         timeTextWidth = timeWidth = (int) Math.ceil(Theme.chat_timePaint.measureText(currentTimeString, 0, currentTimeString == null ? 0 : currentTimeString.length()));
         if (currentMessageObject.scheduled && currentMessageObject.messageOwner.date == 0x7FFFFFFE || currentMessageObject.notime) {

@@ -118,7 +118,15 @@ public class SecretChatHelper extends BaseController {
                 for (int a = 0; a < pendingEncMessagesToDeleteCopy.size(); a++) {
                     MessageObject messageObject = getMessagesController().dialogMessagesByRandomIds.get(pendingEncMessagesToDeleteCopy.get(a));
                     if (messageObject != null) {
-                        messageObject.deleted = true;
+                        // [mod] anti-delete in secret chats: keep incoming, mark it
+                        if (messageObject.isOut()) {
+                            messageObject.deleted = true;
+                        } else {
+                            messageObject.deletedByPeer = true;
+                            if (messageObject.messageOwner != null) {
+                                messageObject.messageOwner.deletedByPeer = true;
+                            }
+                        }
                     }
                 }
             });
@@ -1138,6 +1146,12 @@ public class SecretChatHelper extends BaseController {
                     newMessage.dialog_id = DialogObject.makeEncryptedDialogId(chat.id);
                     return newMessage;
                 } else if (serviceMessage.action instanceof TLRPC.TL_decryptedMessageActionFlushHistory) {
+                    // [mod] anti-delete in secret chats: peer flushing history does not
+                    // erase the local copy. (Own flush from this device is unaffected;
+                    // discarding the whole secret chat still works via decline/discard.)
+                    if (BuildVars.MOD_ANTI_DELETE) {
+                        return null;
+                    }
                     long did = DialogObject.makeEncryptedDialogId(chat.id);
                     AndroidUtilities.runOnUIThread(() -> {
                         TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(did);

@@ -299,7 +299,10 @@ public class FileLoadOperation {
     }
 
     private void updateParams() {
-        if ((preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
+        // [mod] always use the large-chunk / 8-request parameters (official Premium-tier
+        // download params), except when a small chunk is forced. Server-side rate limits
+        // for non-Premium accounts still apply.
+        if (!forceSmallChunk) {
             downloadChunkSizeBig = 1024 * 512;
             maxDownloadRequests = 8;
             maxDownloadRequestsBig = 8;
@@ -856,9 +859,11 @@ public class FileLoadOperation {
         useDownloadByteBudget = !MessagesController.getInstance(currentAccount).config.downloadImprovementKillswitch.get() &&
                 totalBytesCount > 0 && key == null && !encryptFile && !isPreloadVideoOperation && preloadPrefixSize == 0;
         if (useDownloadByteBudget) {
-            boolean premium = UserConfig.getInstance(currentAccount).isPremium();
-            downloadConnectionsCount = premium ? ConnectionsManager.DownloadConnectionsCount : 2;
-            int byteBudget = (premium ? 16 : 2) * 1024 * 1024;
+            // [mod] Premium-tier download budget for everyone: 8 connections (the
+            // native pool / waitingDownloadSize arrays are sized for 8, do not exceed),
+            // 16 MB in-flight byte budget.
+            downloadConnectionsCount = ConnectionsManager.DownloadConnectionsCount;
+            int byteBudget = 16 * 1024 * 1024;
             currentMaxDownloadRequests = byteBudget / currentDownloadChunkSize;
         }
     }

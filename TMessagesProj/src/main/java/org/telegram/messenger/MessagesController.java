@@ -4635,16 +4635,10 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isChatNoForwards(TLRPC.Chat chat) {
-        if (chat == null) {
-            return false;
-        }
-        if (chat.migrated_to != null) {
-            TLRPC.Chat migratedTo = getChat(chat.migrated_to.channel_id);
-            if (migratedTo != null) {
-                return migratedTo.noforwards;
-            }
-        }
-        return chat.noforwards;
+        // [mod] ignore noforwards: allow local save/copy in private/group/channel chats.
+        // Note: server-side forwarding of protected content is still rejected by Telegram;
+        // this only unlocks local saving/copying/screenshots.
+        return false;
     }
 
     public boolean isChatNoForwards(long chatId) {
@@ -4660,11 +4654,8 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isUserNoForwards(TLRPC.UserFull userFull) {
-        if (userFull == null) {
-            return false;
-        }
-
-        return userFull.noforwards_peer_enabled || userFull.noforwards_my_enabled;
+        // [mod] see isChatNoForwards
+        return false;
     }
 
     public TLRPC.User getUser(Long id) {
@@ -15806,7 +15797,8 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             });
             getMessagesStorage().deletePushMessages(dialogId, ids);
-            ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId, ids, false, true, 0, 0);
+            // [mod] anti-delete also on push-delivered deletions
+            ArrayList<Long> dialogIds = getMessagesStorage().processPeerDeletedMessages(dialogId, ids, true);
             getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, channelId, ids, dialogIds);
         });
     }
@@ -19382,41 +19374,64 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
             if (deletedMessagesFinal != null) {
+                // [mod] anti-delete: incoming messages stay visible with a marker;
+                // only own messages (deleted from another device) are removed from UI.
+                // Messages not in memory are partitioned again in storage by out flag.
                 for (int a = 0, size = deletedMessagesFinal.size(); a < size; a++) {
                     long dialogId = deletedMessagesFinal.keyAt(a);
                     ArrayList<Integer> arrayList = deletedMessagesFinal.valueAt(a);
                     if (arrayList == null) {
                         continue;
                     }
-                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, arrayList, -dialogId, false);
+                    ArrayList<Integer> ownDeleted = new ArrayList<>();
                     if (dialogId == 0) {
                         for (int b = 0, size2 = arrayList.size(); b < size2; b++) {
                             Integer id = arrayList.get(b);
                             MessageObject obj = dialogMessagesByIds.get(id);
-                            if (obj != null) {
-                                if (BuildVars.LOGS_ENABLED) {
-                                    FileLog.d("mark messages " + obj.getId() + " deleted");
+                            if (obj != null && !obj.isOut()) {
+                                obj.deletedByPeer = true;
+                                if (obj.messageOwner != null) {
+                                    obj.messageOwner.deletedByPeer = true;
                                 }
-                                obj.deleted = true;
+                            } else {
+                                if (obj != null) {
+                                    obj.deleted = true;
+                                }
+                                ownDeleted.add(id);
                             }
                         }
                     } else {
                         ArrayList<MessageObject> objs = dialogMessage.get(dialogId);
-                        if (objs != null) {
-                            for (int i = 0; i < objs.size(); ++i) {
-                                MessageObject obj = objs.get(i);
-                                if (obj != null) {
-                                    for (int b = 0, size2 = arrayList.size(); b < size2; b++) {
-                                        if (obj.getId() == arrayList.get(b)) {
-                                            obj.deleted = true;
-                                            break;
-                                        }
+                        for (int b = 0, size2 = arrayList.size(); b < size2; b++) {
+                            Integer id = arrayList.get(b);
+                            MessageObject found = null;
+                            if (objs != null) {
+                                for (int i = 0; i < objs.size(); ++i) {
+                                    MessageObject obj = objs.get(i);
+                                    if (obj != null && obj.getId() == id) {
+                                        found = obj;
+                                        break;
                                     }
                                 }
                             }
+                            if (found != null && !found.isOut()) {
+                                found.deletedByPeer = true;
+                                if (found.messageOwner != null) {
+                                    found.messageOwner.deletedByPeer = true;
+                                }
+                            } else {
+                                if (found != null) {
+                                    found.deleted = true;
+                                }
+                                ownDeleted.add(id);
+                            }
                         }
                     }
+                    if (!ownDeleted.isEmpty()) {
+                        getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ownDeleted, -dialogId, false);
+                    }
                 }
+                getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_CHAT);
                 getNotificationsController().removeDeletedMessagesFromNotifications(deletedMessagesFinal, false);
             }
             if (deletedQuickRepliesMessagesFinal != null) {
@@ -19506,7 +19521,8 @@ public class MessagesController extends BaseController implements NotificationCe
                 long key = deletedMessages.keyAt(a);
                 ArrayList<Integer> arrayList = deletedMessages.valueAt(a);
                 getMessagesStorage().getStorageQueue().postRunnable(() -> {
-                    ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);
+                    // [mod] anti-delete: retain incoming, delete only own
+                    ArrayList<Long> dialogIds = getMessagesStorage().processPeerDeletedMessages(key, arrayList, true);
                     getMessagesStorage().updateDialogsWithDeletedMessages(key, -key, arrayList, dialogIds);
                 });
             }

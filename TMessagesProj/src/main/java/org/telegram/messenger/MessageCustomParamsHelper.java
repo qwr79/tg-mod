@@ -37,7 +37,8 @@ public class MessageCustomParamsHelper {
             message.translatedText == null &&
             message.translatedRichMessage == null &&
             message.errorAllowedPriceStars == 0 &&
-            message.errorNewPriceStars == 0
+            message.errorNewPriceStars == 0 &&
+            !message.deletedByPeer
         );
     }
 
@@ -58,6 +59,7 @@ public class MessageCustomParamsHelper {
         toMessage.translatedRichMessage = fromMessage.translatedRichMessage;
         toMessage.errorAllowedPriceStars = fromMessage.errorAllowedPriceStars;
         toMessage.errorNewPriceStars = fromMessage.errorNewPriceStars;
+        toMessage.deletedByPeer = fromMessage.deletedByPeer; // [mod]
         toMessage.translatedVoiceTranscription = fromMessage.translatedVoiceTranscription;
         toMessage.summarizedOpen = fromMessage.summarizedOpen;
         toMessage.summaryText = fromMessage.summaryText;
@@ -127,6 +129,7 @@ public class MessageCustomParamsHelper {
             flags = setFlag(flags, FLAG_14, isCommentEncryptionPreparing(message));
             flags = setFlag(flags, FLAG_15, message.voiceTranscriptionLocal);
             flags = setFlag(flags, FLAG_16, message.voiceTranscriptionWords != null);
+            flags = setFlag(flags, FLAG_17, message.deletedByPeer); // [mod]
         }
 
         @Override
@@ -241,6 +244,7 @@ public class MessageCustomParamsHelper {
                 message.translatedRichMessage = TL_iv.RichMessage.TLdeserialize(stream, stream.readInt32(exception), exception);
             }
             message.voiceTranscriptionLocal = hasFlag(flags, FLAG_15);
+            message.deletedByPeer = hasFlag(flags, FLAG_17); // [mod]
             if (hasFlag(flags, FLAG_16)) {
                 final int n = stream.readInt32(exception);
                 message.voiceTranscriptionWords = new int[n];
