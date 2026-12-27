@@ -1,8 +1,8 @@
 name: Build Telegram Pro (arm64 debug)
 
 # Builds the modified Telegram Android client (official 13.4.6 base + local patches).
-# Required repository secrets (Settings -> Secrets and variables -> Actions):
-#   TG_API_HASH       api_hash for api_id 33994260 (never commit it)
+# api_hash is NOT packaged or injected: the user enters it in-app on first launch.
+# Optional repository secrets (Settings -> Secrets and variables -> Actions):
 #   KEYSTORE_BASE64   base64 of your own release.keystore (fixed signing key!)
 #   KEYSTORE_PASSWORD keystore password
 #   KEY_ALIAS         key alias inside the keystore
@@ -59,19 +59,6 @@ jobs:
           key: gradle-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-
 
-      - name: Inject api_hash (from secret, never committed)
-        env:
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
-        run: |
-          if [ -z "$TG_API_HASH" ]; then
-            echo "::warning::TG_API_HASH secret is not set, using all-zero dummy hash. This APK only verifies compilation and CANNOT log in."
-            TG_API_HASH="00000000000000000000000000000000"
-          fi
-          # api_id 33994260 is already in BuildVars.java; only the hash is secret.
-          sed -i "s/REPLACE_WITH_API_HASH/$TG_API_HASH/" \
-            TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
-          grep -q "REPLACE_WITH_API_HASH" \
-            TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java && exit 1 || true
 
       - name: Inject signing keystore (from secret, if provided)
         env:

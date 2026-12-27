@@ -26,8 +26,8 @@ public class BuildVars {
     public static boolean NO_SCOPED_STORAGE = Build.VERSION.SDK_INT <= 29;
     public static String BUILD_VERSION_STRING = BuildConfig.BUILD_VERSION_STRING;
 
-    public static int APP_ID = 33994260; // [mod] user's own api_id
-    public static String APP_HASH = "REPLACE_WITH_API_HASH"; // [mod] injected at build time from CI secret, never commit the real hash
+    public static int APP_ID = 33994260; // [mod] default api_id, editable on first launch
+    public static String APP_HASH = "00000000000000000000000000000000"; // [mod] dummy only; real hash entered in-app, stored locally, never packaged
 
     // SafetyNet key for Google Identity SDK, set it to empty to disable
     public static String SAFETYNET_KEY = "AIzaSyDqt8P-7F7CPCseMkOiVRgb1LY8RN1bvH8";

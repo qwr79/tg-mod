@@ -193,6 +193,11 @@ public class ApplicationLoader extends Application {
         if (applicationInited || applicationContext == null) {
             return;
         }
+        // [mod] No user-entered api_hash yet: do not init ConnectionsManager/accounts.
+        // LaunchActivity redirects to ApiHashActivity in this state.
+        if (!ApiCredentials.apply(applicationContext)) {
+            return;
+        }
         applicationInited = true;
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
 
@@ -299,6 +304,11 @@ public class ApplicationLoader extends Application {
         }
 
         super.onCreate();
+
+        // [mod] Load user-entered api_id/api_hash before anything network-related starts.
+        if (applicationContext != null) {
+            ApiCredentials.apply(applicationContext);
+        }
 
         // The widget engine's isolated process has no files, network or accounts: none of the client starts there.
         if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
