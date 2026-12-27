@@ -209,11 +209,14 @@ public class MediaDataController extends BaseController {
         }
         loadRepliesOfDraftReplies(replyMessageOwners);
 
-        loadStickersByEmojiOrName(AndroidUtilities.STICKERS_PLACEHOLDER_PACK_NAME, false, true);
-        loadEmojiThemes();
-        loadRecentAndTopReactions(false);
-        loadAvatarConstructor(false);
-        loadAvatarConstructor(true);
+        // Drafts above are needed by getDialogs. Preview packs and reactions are not.
+        ApplicationLoader.runAfterDialogsDrawn(currentAccount, () -> {
+            loadStickersByEmojiOrName(AndroidUtilities.STICKERS_PLACEHOLDER_PACK_NAME, false, true);
+            loadEmojiThemes();
+            loadRecentAndTopReactions(false);
+            loadAvatarConstructor(false);
+            loadAvatarConstructor(true);
+        });
         ringtoneDataStore = new RingtoneDataStore(currentAccount);
 
         menuBotsUpdateDate = getMessagesController().getMainSettings().getInt("menuBotsUpdateDate", 0);

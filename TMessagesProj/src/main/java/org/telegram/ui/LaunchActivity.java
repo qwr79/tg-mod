@@ -684,7 +684,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 final View view = getWindow().getDecorView().getRootView();
                 view.getViewTreeObserver().addOnGlobalLayoutListener(onGlobalLayoutListener = () -> {
                     int height = view.getMeasuredHeight();
-                    FileLog.d("height = " + height + " displayHeight = " + AndroidUtilities.displaySize.y);
+                    if (BuildVars.LOGS_ENABLED) {
+                        FileLog.d("height = " + height + " displayHeight = " + AndroidUtilities.displaySize.y);
+                    }
                     height -= AndroidUtilities.navigationBarHeight;
                     height -= AndroidUtilities.statusBarHeight;
                     if (height > dp(100) && height < AndroidUtilities.displaySize.y && height + dp(100) > AndroidUtilities.displaySize.y) {
@@ -1235,6 +1237,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (account == UserConfig.selectedAccount || !UserConfig.isValidAccount(account)) {
             return;
         }
+        ApplicationLoader.ensureAccountReady(account);
         switchingAccount = true;
 
         ConnectionsManager.getInstance(currentAccount).setAppPaused(true, false);
@@ -7263,8 +7266,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             ApplicationLoader.mainInterfacePausedStageQueue = false;
             ApplicationLoader.mainInterfacePausedStageQueueTime = System.currentTimeMillis();
         });
-        checkFreeDiscSpace(0);
-        MediaController.checkGallery();
+        ApplicationLoader.runAfterDialogsDrawn(() -> {
+            if (instance == this && isResumed && !isFinishing()) {
+                checkFreeDiscSpace(0);
+                MediaController.checkGallery();
+            }
+        });
         onPasscodeResume();
         if (passcodeDialog == null || passcodeDialog.passcodeView.getVisibility() != View.VISIBLE) {
             actionBarLayout.onResume();

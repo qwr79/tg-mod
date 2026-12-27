@@ -1370,9 +1370,15 @@ public class LocaleController {
                 languageOverride = localeInfo.shortName;
 
                 SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-                SharedPreferences.Editor editor = preferences.edit();
-                editor.putString("language", localeInfo.getKey());
-                editor.commit();
+                if (!init || !TextUtils.equals(preferences.getString("language", null), localeInfo.getKey())) {
+                    SharedPreferences.Editor editor = preferences.edit();
+                    editor.putString("language", localeInfo.getKey());
+                    if (init) {
+                        editor.apply();
+                    } else {
+                        editor.commit();
+                    }
+                }
             }
             if (pathToFile == null) {
                 localizationExternal = Localization.EMPTY;
