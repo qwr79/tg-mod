@@ -116,3 +116,14 @@ jobs:
           path: TMessagesProj_App/build/outputs/apk/afat/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # Repository is public, so this mapping artifact is publicly visible too.
+      # Acceptable: obfuscation mapping only, no keys/secrets. Needed to
+      # deobfuscate crash stack traces (e.g. wj3.run).
+      - name: Upload mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-pro-mapping
+          path: TMessagesProj_App/build/outputs/mapping/afat/release/mapping.txt
+          if-no-files-found: warn
+          retention-days: 14

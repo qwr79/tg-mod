@@ -97,3 +97,9 @@
 # Use -keep to explicitly keep any other classes shrinking would remove
 #-dontoptimize
 #-dontobfuscate
+# Startup crash diagnostics (new classes): keep intact so R8 class merging/inlining
+# cannot interfere with the diagnostic report while investigating the
+# IncompatibleClassChangeError on a DispatchQueue2 thread. Deliberately narrow:
+# DispatchQueue/DispatchQueue2 are NOT kept (insufficient evidence, avoid masking).
+-keep class org.telegram.messenger.StartupCrashReport { *; }
+-keep class org.telegram.ui.CrashReportActivity { *; }
