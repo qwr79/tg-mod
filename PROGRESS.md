@@ -317,3 +317,65 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
   再次打开截图错误页（Java 堆栈为 R8 混淆名，或系统退出 reason/状态码）
   再回滚上一版 release。若不崩，问题在跳过空槽/广播时序，
   后续启动优化换窄范围方案。
+
+## 2026-12-27 PR #3 定位版真机错误页（新证据，待 GPT 判断）
+
+- 用户覆盖安装定位版（2f65f5d，run 52111858090）后打开出现错误页截图：
+  「上次运行时应用意外退出」「Android 系统记录：应用崩溃，未取得 Java 堆栈」，
+  底部「重新打开应用」。不确定是首次打开显示的记录，还是定位版崩后重开显示；
+  待用户确认点「重新打开应用」能否正常进入。
+- 文案映射核对（StartupCrashReport.lastExit）：该句只对应
+  ApplicationExitInfo.REASON_CRASH（主进程 Java 未捕获异常）；native 崩溃显示
+  「原生代码崩溃，状态码 X」，ANR 显示「应用无响应（ANR）」，低内存/信号杀等
+  其他 reason 不显示。故不是 native 信号、ANR 或系统杀进程。
+- 无堆栈含义：take() 先读本地 last-java-crash，有文件显示堆栈不查系统记录；
+  显示系统记录说明处理器未成功落盘。可能：崩溃在 install() 完成前
+  （Provider/Application 静态初始化/attachBaseContext）、写文件失败被吞
+  （OOM/StackOverflow）、install 提前返回 pending 为空、或三方库替换默认
+  异常处理器未链式调用（仓库内仅 BuildVars 静态块一处且链式、仅 LOGS_ENABLED）。
+- 时间过滤：lastExit 要求 exit 时间晚于 lastUpdateTime，覆盖安装刷新
+  lastUpdateTime，上一版 recovery 崩溃应被过滤；记录大概率为定位版安装后
+  主进程崩溃，不排除安装后后台主进程启动先崩、用户首次打开即见错误页。
+- 机制缺陷：系统退出记录无已读标记，checked 只防同进程重复跳转；退出错误页
+  后冷启动会重复显示同一条记录，直到更新退出记录覆盖，易误判为每次都崩。
+  点「重新打开应用」走同进程 checked=true 可正常进入（待用户验证）。
+- 若定位版仍崩，嫌疑排序：异常记录机制本身/take 跳转路径 > 前两版数据状态
+  （回滚正常版能用，概率低）> 原生槽位反复 init（正常版同样全槽位初始化）。
+- 已在 PR #3 评论报告 GPT（issuecomment-8121464106，署名力工），附上述分析，
+  要求判断并提下一步修复 PR（gpt 分支，不推 master 不自合并不打包）；
+  特别问：status/description/trace 的隐私边界内可用信息、启动阶段打点定位、
+  系统退出已读水位、处理器落盘可靠性与 install 提前。
+
+## 2026-12-27 DeepSeek 启动闪退修复（用户改交 DS，力工审查打包）
+
+- 用户 21:30 CST 决定改交 DeepSeek，GPT 已在 PR #3 评论告知不用再提修复 PR
+  （issuecomment-8121540392），无 GPT 新 PR。
+- DeepSeek 结论：根因未确凿。PR #1 无异常记录也闪退、PR #2/#3 有记录仍闪退，
+  三版差异交集为空，静态定位证据不足；本轮交付可诊断机制。
+- 第一轮 aider 因整文件重写 LaunchActivity（9574 行）被力工中止（未落盘）；
+  第二轮只改 StartupCrashReport/ApplicationLoader/CrashReportActivity 三文件
+  （提交 31fbd4e），审查发现 writeUTF 调在 FileOutputStream 上的编译错误，
+  退回 DS 修复（a8c44e5：DataOutputStream 包裹、帧上限 7000 保阶段名）；
+  LaunchActivity 阶段打点由力工审查时最小补上（6a8e860，4 行）。
+- 修复内容：异常记录注册提前到 attachBaseContext（super 之后），全程
+  try/catch(Throwable) 兜底；install 先读上次进程 startup-stage 存
+  previousStage 再覆盖；崩溃报告附当前 lastStage，tmp+fsync+rename 原子
+  落盘，失败降级只写异常类名纯文本；系统退出记录加 shown-exit 已读水位
+  （同时间戳只显示一次），文案附 previousStage；阶段打点覆盖
+  attachBaseContext/app_onCreate_begin/end/postInitApplication_begin/end/
+  launchActivity_onCreate/redirect/setContentView/first_frame。
+  未动防撤回/闪照/禁止保存、包名、签名、构建配置，隐私边界不变。
+- 合并：deepseek/startup-fix 合入 master（ff2fc55）。首轮构建 run
+  52117773829 失败 15m39s：lambda 捕获非 effectively final 的 report
+  编译错误，力工修 finalReport（cb8ab3b）后重跑。
+- 构建：run 52119703012 成功，总时长 21m24s，Gradle BUILD SUCCESSFUL
+  in 17m10s，366 tasks 中 170 from cache；CMake 只剩 arm64
+  （buildCMakeRelWithDebInfo[arm64-v8a]，1630 次编译调用）；
+  ccache 仍 0/1630 命中，缓存 3.1/4.0GB（compiler_check=mtime 问题未改）。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-dsfix.apk，45,515,663 bytes，
+  包名 org.telegram.messenger.pro，lib/arm64-v8a 4 个 .so，
+  签名证书指纹 a08d7dc3...29ab 与现版一致，可覆盖安装保留数据，
+  sha256 7dffe76a4bed6deffc88b64ed885dade7c863ee1cf56668dc932962538d7a49b。
+- 待真机验证：单账号冷启动；若仍闪退，再次打开截图错误页——应显示
+  Java 堆栈（类名/方法名/行号，R8 混淆名）或系统记录，及
+  「最后到达阶段」；同一条退出记录不应重复显示。
