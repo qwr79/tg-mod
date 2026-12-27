@@ -272,3 +272,48 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
   可覆盖安装保留数据，sha256 b77be2cdab3abf851db64ba0623ff9cda1bc21723452809c6bf50ab966a93f91。
 - 待真机验证：单账号冷启动 3 次、切号、通知冷启、网络切换；
   若仍闪退先截图错误页（堆栈为 R8 混淆名，需对照 mapping）再回滚上一版 release。
+
+## 2026-12-27 PR #2 修复版仍闪退（无错误页）
+
+- 用户覆盖安装 recovery 版后单账号打开仍闪退，无任何错误页提示；
+  已回滚上一版 release 正常。
+- 缩小范围：ba5890c 与 f5bfc45 diff 只剩 7 文件（needsStartup 跳过空槽、
+  getInstanceIfCreated、异常记录+错误页、LaunchActivity 提前跳转）；
+  三版 APK 原生 .so 哈希完全一致，abiFilters/native 库排除。
+- 无提示推断：崩溃不在 Java 未捕获异常路径（native/ANR/OOM/StackOverflow），
+  或发生在 StartupCrashReport.install 之前，或 previous==null 未安装。
+  最可疑保留改动仍是跳过空槽（空槽控制器不预初始化被启动路径假设）。
+- 已在 PR #2 评论通知 GPT（署名力工）：优先完全回退 f5bfc45 初始化逻辑、
+  只保留异常记录做二分，并把处理器注册提前到 onCreate 最开头、
+  previous==null 也安装。等 GPT 新 PR，审查后用户批准再合并打包。
+
+## 2026-12-27 启动基线定位版合并打包（PR #3，GPT）
+
+- PR #2 recovery 版单账号仍闪退且无错误页，用户回滚上一版 release 正常。
+  GPT PR #3 gpt/startup-baseline 做二分定位：完整恢复 f5bfc45 初始化逻辑
+  （跳过空槽 needsStartup、getInstanceIfCreated 撤净，16 槽位全量初始化），
+  异常记录注册提前到 ApplicationLoader.onCreate 首句且 previous==null 也安装；
+  新增系统退出记录只读 reason/进程名/时间/状态码，不读 description/trace，
+  本地显示不上传。审查通过，用户 20:56 CST 批准合并打包。
+- 合并：merge commit 2f65f5d（保留 GPT 提交 991225c），合并推送自动触发打包，
+  未重复触发。
+- 构建：run 52111858090 成功，总时长约 25m40s（job 25m37s）。
+  Gradle BUILD SUCCESSFUL in 22m5s，366 tasks 中 170 from cache。
+  CMake 只剩 arm64（buildCMakeRelWithDebInfo[arm64-v8a] 唯一，
+  native 编译调用 1630 次，无 armeabi-v7a/x86/x86_64 任务）。
+- ccache 本轮仍 0/1630 命中：缓存恢复成功，日志确认 compiler_check=mtime，
+  workflow 未含 CCACHE_COMPILERCHECK=content，本轮按计划不改配置只记录；
+  缓存涨到 2.6/4.0GB。后续改 workflow 时试 content 校验再实测。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-baseline.apk，45,511,389 bytes，
+  包名 org.telegram.messenger.pro，lib/arm64-v8a 4 个 .so，
+  签名证书指纹 a08d7dc3...29ab 与 release/recovery 版完全一致，
+  可覆盖安装保留数据，
+  sha256 b7922d52a8f733122d6808a0dff10237bab1e1e8417a30b52d5a7257947098da。
+- 原生槽位冲突待独立修复：Java MAX_ACCOUNT_COUNT=16，但原生层上限 5
+  （Defines.h），第 5 个以上账号共用同一原生连接实例且有越界风险；
+  修复前用户不要登录第 6 个以上账号。此风险正常版亦存在，
+  不解释 PR #1/#2 单账号闪退，但多账号启动优化前须先修原生层。
+- 待真机验证：单账号冷启动 3 次、网络切换；若仍闪退，
+  再次打开截图错误页（Java 堆栈为 R8 混淆名，或系统退出 reason/状态码）
+  再回滚上一版 release。若不崩，问题在跳过空槽/广播时序，
+  后续启动优化换窄范围方案。
