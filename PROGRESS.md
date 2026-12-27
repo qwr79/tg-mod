@@ -181,3 +181,51 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
   6515 次编译调用 0 命中，填充 1.3GB/2G；下一轮原生编译应大部命中，
   但 -flto=full 链接和 Java/dex 不走 ccache，预期明显缩短但不会到几分钟）。
   新 APK apk/TelegramPro-13.4.6-arm64-pro-fixed.apk（76,951,985 bytes）。
+
+## 2026-12-27 改 release 包构建（用户反馈 debug 包卡）
+
+- 原因：此前一直是 assembleAfatDebug（debuggable/jniDebuggable、DEBUG_VERSION=true、
+  无 R8、native 未优化），运行明显卡顿。
+- 改动（提交 4fc5cf9）：TMessagesProj_App release buildType 加 applicationIdSuffix ".pro"
+  （包名保持 org.telegram.messenger.pro）；workflow 两份同步改 assembleAfatRelease，
+  artifact 改名 telegram-pro-arm64-release，路径 afat/release。功能代码未动，无需 R8 keep 规则
+  （ApiHashActivity 在 manifest 声明、补丁无反射/类名依赖，官方 proguard-rules.pro 已覆盖）。
+- 库 release：DEBUG_VERSION/DEBUG_PRIVATE_VERSION=false，manifest 用 config/release 版；
+  isBetaApp 按包名判定仍为 true。versionCode 与 afat debug 相同（插件按 flavor 加位），
+  signingConfig debug/release 同指 dummy release.keystore，同包名同签名同版本，
+  release 包可覆盖安装 debug 包保留数据（登录态/api_hash/防撤回本地数据都在应用私有目录）。
+- 构建：run 52088807394 成功 1h12m15s。ccache 0 命中（6515 次全 miss）：release native
+  编译参数与 debug 不同，debug 缓存用不上；缓存已满 2.0/2.0GB、cleanups 47，
+  下一轮 release 应有命中但 debug/release 条目互相挤占，建议后续把 max-size 提到 4G。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-release.apk，45,512,503 bytes（debug 修复版
+  76,951,985，R8+shrinkResources 后小约 41%），lib/arm64-v8a 4 个 .so，
+  manifest 包名 org.telegram.messenger.pro、无 debuggable，
+  sha256 4fca69b87981010b72a19b48f746f5402538886231e64b3f44de7da69c4a6fec。
+  仍是 dummy keystore 首测包，实机流畅度待用户覆盖安装验证。
+- 后续优化（GPT 评论分析，提交 f5bfc45，[skip ci] 未触发构建）：库模块此前无
+  abiFilters，CMake 白编 armeabi-v7a/x86/x86_64 约 44 分钟；已给 TMessagesProj
+  defaultConfig 加 ndk abiFilters arm64-v8a（tmessages.49+twidget 一并），
+  ccache max-size 2G->4G。下次计划内打包实测只剩 arm64 CMake 任务、命中率与总时长。
+  已在 4fc5cf9 评论下回复 GPT（commitcomment-217407340）。
+  签名证书 SHA-256 指纹 a08d7dc3...29ab，debug/release 一致。
+
+## 2026-12-27 启动优化合并打包（PR #1，GPT）
+
+- 用户批准合并 PR #1（gpt/startup-opt，审查通过：loadConfig 全保留、网络广播挡重型
+  单例仅 FileLoader 残留、当前账号必初始化、0 号槽逻辑等价、后台预热线程安全、
+  无范围外改动、未动防撤回/闪照/禁止保存、未改包名签名）。
+  合并方式 merge commit 0a0ca1f（保留 GPT 提交 5f33668），master 含 f5bfc45
+  abiFilters arm64 + ccache 4G。
+- 构建：合并推送自动触发 run 52102534821，成功，总时长 21m45s
+  （上轮 release 1h12m15s，省约 50 分钟）；Gradle BUILD SUCCESSFUL in 17m15s，
+  366 tasks 中 176 from cache。CMake 只剩 arm64（编译调用 1630 次，约为四架构
+  6515 的四分之一，日志无 armeabi-v7a/x86 任务）。
+- ccache 本轮仍 0/1630 命中：缓存已恢复（1.86GB），但 abiFilters 改动改变了
+  native 编译命令/路径，旧条目对不上；本轮新条目已保存（2.2/4.0GB），
+  下一轮同配置应开始命中，待实测。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-startup.apk，45,515,004 bytes，
+  包名 org.telegram.messenger.pro，lib/arm64-v8a 4 个 .so，
+  签名证书指纹 a08d7dc3...29ab 与现版一致，可覆盖安装保留数据，
+  sha256 c555bb174f46cd022ff3a19b79e21485ef3800f94852a932af4ef5cc15efe7ef。
+- 待真机验证：冷启动速度、切号（后台预热未完成时）、通知冷启到非当前账号、
+  首帧后延后任务是否二次卡顿。
