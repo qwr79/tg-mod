@@ -107,7 +107,7 @@ public class ContactsController extends BaseController {
 
     public final static int PRIVACY_RULES_TYPE_COUNT = 15;
 
-    private class MyContentObserver extends ContentObserver {
+    private static class MyContentObserver extends ContentObserver {
 
         private Runnable checkRunnable = () -> {
             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
@@ -125,9 +125,17 @@ public class ContactsController extends BaseController {
         @Override
         public void onChange(boolean selfChange) {
             super.onChange(selfChange);
-            synchronized (observerLock) {
-                if (ignoreChanges) {
-                    return;
+            // Preserve the original slot-zero write suppression without creating
+            // a controller (and its database) just to observe the phone book.
+            ContactsController owner;
+            synchronized (ContactsController.class) {
+                owner = Instance[0];
+            }
+            if (owner != null) {
+                synchronized (owner.observerLock) {
+                    if (owner.ignoreChanges) {
+                        return;
+                    }
                 }
             }
             Utilities.globalQueue.cancelRunnable(checkRunnable);
@@ -289,18 +297,18 @@ public class ContactsController extends BaseController {
         sectionsToReplace.put("Ÿ", "Y");
         sectionsToReplace.put("Ý", "Y");
         sectionsToReplace.put("Ţ", "Y");
+    }
 
-        if (instance == 0) {
-            Utilities.globalQueue.postRunnable(() -> {
-                try {
-                    if (hasContactsPermission()) {
-                        ApplicationLoader.applicationContext.getContentResolver().registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, new MyContentObserver());
-                    }
-                } catch (Throwable ignore) {
-
+    static void registerContactsObserver() {
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                if (hasContactsPermission()) {
+                    ApplicationLoader.applicationContext.getContentResolver().registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, new MyContentObserver());
                 }
-            });
-        }
+            } catch (Throwable ignore) {
+
+            }
+        });
     }
 
     public void cleanup() {

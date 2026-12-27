@@ -18072,7 +18072,8 @@ public class MessagesStorage extends BaseController {
                 usersToLoad.add(getUserConfig().getClientUserId());
                 ArrayList<Long> chatsToLoad = new ArrayList<>();
                 ArrayList<Integer> encryptedToLoad = new ArrayList<>();
-                ArrayList<Long> loadedDialogs = new ArrayList<>();
+                boolean loadFilterCache = loadDraftsPeersAndFolders && folderId == 0 && offset == 0;
+                HashSet<Long> loadedDialogs = new HashSet<>();
                 ArrayList<Long> emojiToLoad = new ArrayList<>();
                 LongSparseArray<SparseArray<ArrayList<TLRPC.Message>>> replyMessageOwners = new LongSparseArray<>();
                 LongSparseArray<ArrayList<Integer>> dialogReplyMessagesIds = new LongSparseArray<>();
@@ -18150,7 +18151,7 @@ public class MessagesStorage extends BaseController {
                         dialog.unread_poll_votes_count = cursor.intValue(22);
                         dialogs.dialogs.add(dialog);
 
-                        if (draftsDialogIds != null) {
+                        if (draftsDialogIds != null || loadFilterCache) {
                             loadedDialogs.add(dialogId);
                         }
 
@@ -18301,7 +18302,8 @@ public class MessagesStorage extends BaseController {
 
                     for (int i = 0; i < draftsDialogIds.length; i++) {
                         long dialogId = draftsDialogIds[i];
-                        if (DialogObject.isEncryptedDialog(dialogId)) {
+                        // A thread-only draft leaves an unused zero in the snapshot.
+                        if (dialogId == 0 || DialogObject.isEncryptedDialog(dialogId)) {
                             continue;
                         }
                         if (dialogId > 0) {
@@ -18355,11 +18357,9 @@ public class MessagesStorage extends BaseController {
                 ArrayList<TLRPC.UserFull> fullUsers = null;
                 if (!dialogUsers.isEmpty()) {
                     HashSet<Long> fullUsersToLoad = new HashSet<>();
-                    for (Long did : dialogUsers) {
-                        for (int i = 0; i < dialogs.users.size(); i++) {
-                            if (dialogs.users.get(i).id == did && dialogs.users.get(i).premium) {
-                                fullUsersToLoad.add(did);
-                            }
+                    for (TLRPC.User user : dialogs.users) {
+                        if (user.premium && dialogUsers.contains(user.id)) {
+                            fullUsersToLoad.add(user.id);
                         }
                     }
                     if (!fullUsersToLoad.isEmpty()) {
@@ -18367,12 +18367,8 @@ public class MessagesStorage extends BaseController {
                     }
                 }
                 getMessagesController().processLoadedDialogs(dialogs, encryptedChats, fullUsers, folderId, offset, count, 1, false, false, true);
-                if (loadDraftsPeersAndFolders && folderId == 0 && offset == 0) {
-                    HashSet<Long> alreadyLoaded = new HashSet<>(dialogs.dialogs.size() * 2);
-                    for (int i = 0; i < dialogs.dialogs.size(); i++) {
-                        alreadyLoaded.add(dialogs.dialogs.get(i).id);
-                    }
-                    loadFilterCachedDialogsInternal(alreadyLoaded);
+                if (loadFilterCache) {
+                    loadFilterCachedDialogsInternal(loadedDialogs);
                 }
             } catch (Exception e) {
                 dialogs.dialogs.clear();

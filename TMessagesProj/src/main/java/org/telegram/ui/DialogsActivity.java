@@ -791,6 +791,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     };
 
     private class ContentView extends SizeNotifierFrameLayout {
+        private boolean firstDraw = true;
 
         private Paint actionBarSearchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -1083,6 +1084,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             updateContextViewPosition();
             updateStoriesViewAlpha(storiesAlpha);
             super.dispatchDraw(canvas);
+            if (firstDraw && !onlySelect && folderId == 0 && communityId == 0) {
+                firstDraw = false;
+                ApplicationLoader.onDialogsDrawn();
+            }
             drawHeaderShadow(canvas, top + actionBarHeight);
 
             /*if (fragmentContextView != null && fragmentContextView.isCallStyle()) {
@@ -2899,12 +2904,19 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             messagesController.loadDialogs(0, 0, 100, true);
             messagesController.loadHintDialogs();
             messagesController.loadUserInfo(accountInstance.getUserConfig().getCurrentUser(), false, 0);
-            accountInstance.getContactsController().checkInviteText();
-            accountInstance.getMediaDataController().checkAllMedia(false);
-            AndroidUtilities.runOnUIThread(() -> accountInstance.getDownloadController().loadDownloadingFiles(), 200);
-            for (String emoji : messagesController.diceEmojies) {
-                accountInstance.getMediaDataController().loadStickersByEmojiOrName(emoji, true, true);
-            }
+            final long userId = accountInstance.getUserConfig().getClientUserId();
+            ApplicationLoader.runAfterDialogsDrawn(currentAccount, () -> {
+                accountInstance.getContactsController().checkInviteText();
+                accountInstance.getMediaDataController().checkAllMedia(false);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (accountInstance.getUserConfig().getClientUserId() == userId) {
+                        accountInstance.getDownloadController().loadDownloadingFiles();
+                    }
+                }, 200);
+                for (String emoji : messagesController.diceEmojies) {
+                    accountInstance.getMediaDataController().loadStickersByEmojiOrName(emoji, true, true);
+                }
+            });
             dialogsLoaded[currentAccount] = true;
         }
     }
@@ -7040,7 +7052,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             commentView.onResume();
         }
         if (!onlySelect && folderId == 0 && communityId == 0) {
-            getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI);
+            final AccountInstance account = getAccountInstance();
+            ApplicationLoader.runAfterDialogsDrawn(currentAccount, () ->
+                    account.getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI));
         }
         if (searchViewPager != null) {
             searchViewPager.onResume();
