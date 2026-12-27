@@ -55,7 +55,7 @@ public final class StartupCrashReport {
             Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
                 try {
-                    writeCrash(error);
+                    writeCrash(thread, error);
                 } catch (Throwable ignored) {
                     // Even if out of memory or storage, let Android handle the original crash.
                 } finally {
@@ -73,11 +73,11 @@ public final class StartupCrashReport {
         }
     }
 
-    private static void writeCrash(Throwable error) {
+    private static void writeCrash(Thread thread, Throwable error) {
         String stage = lastStage;
         String report;
         try {
-            report = format(error, stage);
+            report = format(thread, error, stage);
         } catch (Throwable unavailable) {
             report = error.getClass().getName();
         }
@@ -98,24 +98,51 @@ public final class StartupCrashReport {
         }
     }
 
-    private static String format(Throwable error, String stage) {
+    private static String sanitize(String message) {
+        if (message == null) {
+            return "";
+        }
+        String cleaned = message.replaceAll("/(storage|data|sdcard|mnt|system|proc)/\\S*", "<path>");
+        if (cleaned.length() > 500) {
+            cleaned = cleaned.substring(0, 500);
+        }
+        return cleaned;
+    }
+
+    private static String format(Thread thread, Throwable error, String stage) {
         StringBuilder text = new StringBuilder();
-        for (int depth = 0; depth < 6; depth++) {
-            Throwable cause = error.getCause();
-            if (cause == null || cause == error) {
+        String threadName = thread != null ? thread.getName() : null;
+        text.append("线程：").append(threadName == null ? "（未知）" : threadName).append('\n');
+
+        // Walk the cause chain outer -> inner, guarding against cycles, up to 6 levels.
+        Throwable current = error;
+        int levels = 0;
+        while (current != null && levels < 6) {
+            text.append('\n').append(current.getClass().getName());
+            String message = sanitize(current.getMessage());
+            if (!message.isEmpty()) {
+                text.append(": ").append(message);
+            }
+            StackTraceElement[] frames = current.getStackTrace();
+            for (int i = 0; i < Math.min(frames.length, 16); i++) {
+                StackTraceElement frame = frames[i];
+                text.append("\n  ").append(frame.getClassName()).append('.')
+                        .append(frame.getMethodName()).append("  L").append(frame.getLineNumber());
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
                 break;
             }
-            error = cause;
+            if (cause != null) {
+                text.append("\n  Caused by:");
+            }
+            current = cause;
+            levels++;
         }
-        text.append(error.getClass().getName());
-        StackTraceElement[] frames = error.getStackTrace();
-        for (int i = 0; i < Math.min(frames.length, 32) && text.length() < 7000; i++) {
-            StackTraceElement frame = frames[i];
-            text.append("\n\n").append(frame.getClassName()).append('.')
-                    .append(frame.getMethodName()).append("  L").append(frame.getLineNumber());
-        }
+
         text.append("\n\n最后到达阶段：").append(stage == null ? "（未记录）" : stage);
-        return text.substring(0, Math.min(text.length(), 8192));
+        int max = Math.min(text.length(), 8000);
+        return text.substring(0, max);
     }
 
     private static String readStage(File file) {
