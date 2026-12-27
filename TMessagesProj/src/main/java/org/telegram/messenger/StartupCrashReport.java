@@ -81,10 +81,11 @@ public final class StartupCrashReport {
         } catch (Throwable unavailable) {
             report = error.getClass().getName();
         }
+        final String finalReport = report;
         try {
             writeAtomically(javaFile, out -> {
                 DataOutputStream dataOut = new DataOutputStream(out);
-                dataOut.writeUTF(report);
+                dataOut.writeUTF(finalReport);
                 dataOut.flush();
             });
         } catch (Throwable ignored) {
