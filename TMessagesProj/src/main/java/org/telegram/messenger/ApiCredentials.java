@@ -20,7 +20,7 @@ public class ApiCredentials {
     }
 
     public static boolean isValidHash(String hash) {
-        return hash != null && hash.matches("[0-9a-fA-F]{32}");
+        return hash != null && hash.matches("[0-9a-fA-F]{32}") && !hash.matches("0{32}"); // [mod] all-zero is the packaged dummy, never a real hash
     }
 
     public static boolean isConfigured(Context context) {

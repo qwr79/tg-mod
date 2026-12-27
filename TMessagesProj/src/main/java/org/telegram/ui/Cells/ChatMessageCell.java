@@ -10529,6 +10529,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             loadingProgressLayout = null;
             animatingLoadingProgressProgress = 0;
             lastLoadingSizeTotal = 0;
+            // [mod] do not carry download-speed state across recycled cells
+            lastDownloadSpeedBytes = 0;
+            lastDownloadSpeedTime = 0;
+            downloadSpeedBps = 0;
             selectedBackgroundProgress = 0f;
             if (statusDrawableAnimator != null) {
                 statusDrawableAnimator.removeAllListeners();
@@ -15614,6 +15618,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 str = String.format(Locale.US, "%2d%%", percent) + speedStr;
             }
             w = (int) Math.ceil(Theme.chat_infoPaint.measureText(str));
+            if (w > backgroundWidth - dp(48) && !speedStr.isEmpty()) {
+                // [mod] still too wide for a narrow bubble: drop the speed suffix
+                str = str.substring(0, str.length() - speedStr.length());
+                w = (int) Math.ceil(Theme.chat_infoPaint.measureText(str));
+            }
         }
         loadingProgressLayout = new StaticLayout(str, Theme.chat_infoPaint, w, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
     }

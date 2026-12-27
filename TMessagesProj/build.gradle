@@ -166,6 +166,12 @@ android {
             cmake {
                 version '3.22.1'
                 arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23' //, '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+                // [mod] CI ccache: only when CCACHE_LAUNCHER is set (workflow), so
+                // local builds without ccache keep working unchanged.
+                def ccacheLauncher = System.getenv('CCACHE_LAUNCHER')
+                if (ccacheLauncher) {
+                    arguments "-DCMAKE_C_COMPILER_LAUNCHER=${ccacheLauncher}", "-DCMAKE_CXX_COMPILER_LAUNCHER=${ccacheLauncher}"
+                }
                 targets 'tmessages.49', 'twidget'
             }
         }

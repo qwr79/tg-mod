@@ -299,12 +299,15 @@ public class FileLoadOperation {
     }
 
     private void updateParams() {
-        // [mod] always use the large-chunk / 8-request parameters (official Premium-tier
-        // download params), except when a small chunk is forced. Server-side rate limits
-        // for non-Premium accounts still apply.
-        if (!forceSmallChunk) {
+        // [mod] Premium-tier large-chunk / 8-request parameters for big files
+        // (and the official preload/experimental cases). Small files keep the
+        // official 4-request limit; they still get 8 connections via the byte
+        // budget in updateDownloadByteBudget. Server-side rate limits for
+        // non-Premium accounts still apply.
+        if (!forceSmallChunk && (totalBytesCount >= bigFileSizeFrom || preloadPrefixSize > 0
+                || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get())) {
             downloadChunkSizeBig = 1024 * 512;
-            maxDownloadRequests = 8;
+            maxDownloadRequests = 4;
             maxDownloadRequestsBig = 8;
         } else {
             downloadChunkSizeBig = 1024 * 128;

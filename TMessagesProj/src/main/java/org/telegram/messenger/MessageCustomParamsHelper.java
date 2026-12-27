@@ -59,7 +59,7 @@ public class MessageCustomParamsHelper {
         toMessage.translatedRichMessage = fromMessage.translatedRichMessage;
         toMessage.errorAllowedPriceStars = fromMessage.errorAllowedPriceStars;
         toMessage.errorNewPriceStars = fromMessage.errorNewPriceStars;
-        toMessage.deletedByPeer = fromMessage.deletedByPeer; // [mod]
+        toMessage.deletedByPeer = toMessage.deletedByPeer || fromMessage.deletedByPeer; // [mod] never let a stale in-memory copy clear the stored marker
         toMessage.translatedVoiceTranscription = fromMessage.translatedVoiceTranscription;
         toMessage.summarizedOpen = fromMessage.summarizedOpen;
         toMessage.summaryText = fromMessage.summaryText;

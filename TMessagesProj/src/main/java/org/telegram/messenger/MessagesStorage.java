@@ -15426,23 +15426,29 @@ public class MessagesStorage extends BaseController {
                 TLRPC.Message message = getMessageWithCustomParamsOnlyInternal(mid, dialogId);
                 message.deletedByPeer = true;
                 for (int i = 0; i < 2; i++) {
-                    state = database.executeFast(i == 0
-                            ? "UPDATE messages_v2 SET custom_params = ? WHERE mid = ? AND uid = ?"
-                            : "UPDATE messages_topics SET custom_params = ? WHERE mid = ? AND uid = ?");
-                    state.requery();
-                    NativeByteBuffer buffer = MessageCustomParamsHelper.writeLocalParams(message);
-                    if (buffer != null) {
-                        state.bindByteBuffer(1, buffer);
-                    } else {
-                        state.bindNull(1);
-                    }
-                    state.bindInteger(2, mid);
-                    state.bindLong(3, dialogId);
-                    state.step();
-                    state.dispose();
-                    state = null;
-                    if (buffer != null) {
-                        buffer.reuse();
+                    NativeByteBuffer buffer = null;
+                    try {
+                        state = database.executeFast(i == 0
+                                ? "UPDATE messages_v2 SET custom_params = ? WHERE mid = ? AND uid = ?"
+                                : "UPDATE messages_topics SET custom_params = ? WHERE mid = ? AND uid = ?");
+                        state.requery();
+                        buffer = MessageCustomParamsHelper.writeLocalParams(message);
+                        if (buffer != null) {
+                            state.bindByteBuffer(1, buffer);
+                        } else {
+                            state.bindNull(1);
+                        }
+                        state.bindInteger(2, mid);
+                        state.bindLong(3, dialogId);
+                        state.step();
+                    } finally {
+                        if (state != null) {
+                            state.dispose();
+                            state = null;
+                        }
+                        if (buffer != null) {
+                            buffer.reuse();
+                        }
                     }
                 }
             }
@@ -15467,30 +15473,34 @@ public class MessagesStorage extends BaseController {
         long selfId = getUserConfig().getClientUserId();
         LongSparseArray<ArrayList<Integer>> retainedByDialog = new LongSparseArray<>();
         ArrayList<Integer> toDelete = new ArrayList<>();
-        ArrayList<Integer> unknown = new ArrayList<>(messages);
+        HashSet<Integer> toDeleteSet = new HashSet<>();
+        HashSet<Long> retainedSet = new HashSet<>();
+        HashSet<Integer> unknown = new HashSet<>(messages);
         SQLiteCursor cursor = null;
         try {
             String ids = TextUtils.join(",", messages);
-            if (key != 0) {
-                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, mid, out FROM messages_v2 WHERE mid IN(%s) AND uid = %d", ids, key));
-            } else {
-                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, mid, out FROM messages_v2 WHERE mid IN(%s) AND is_channel = 0", ids));
-            }
+            // messages may live only in messages_topics (thread loads), check both
+            String where = key != 0
+                    ? String.format(Locale.US, "mid IN(%s) AND uid = %d", ids, key)
+                    : String.format(Locale.US, "mid IN(%s) AND is_channel = 0", ids);
+            cursor = database.queryFinalized(
+                    "SELECT uid, mid, out FROM messages_v2 WHERE " + where
+                    + " UNION SELECT uid, mid, out FROM messages_topics WHERE " + where);
             while (cursor.next()) {
                 long uid = cursor.longValue(0);
                 int mid = cursor.intValue(1);
                 int out = cursor.intValue(2);
-                unknown.remove((Integer) mid);
+                unknown.remove(mid);
                 if (out == 0 && uid != selfId) {
-                    ArrayList<Integer> mids = retainedByDialog.get(uid);
-                    if (mids == null) {
-                        mids = new ArrayList<>();
-                        retainedByDialog.put(uid, mids);
-                    }
-                    if (!mids.contains(mid)) {
+                    if (retainedSet.add((uid << 32) ^ (mid & 0xffffffffL))) {
+                        ArrayList<Integer> mids = retainedByDialog.get(uid);
+                        if (mids == null) {
+                            mids = new ArrayList<>();
+                            retainedByDialog.put(uid, mids);
+                        }
                         mids.add(mid);
                     }
-                } else if (!toDelete.contains(mid)) {
+                } else if (toDeleteSet.add(mid)) {
                     toDelete.add(mid);
                 }
             }
@@ -15501,15 +15511,28 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
             }
         }
-        toDelete.addAll(unknown);
+        for (Integer mid : unknown) {
+            if (toDeleteSet.add(mid)) {
+                toDelete.add(mid);
+            }
+        }
         for (int a = 0, N = retainedByDialog.size(); a < N; a++) {
             markRetainedAsDeletedByPeerInternal(retainedByDialog.keyAt(a), retainedByDialog.valueAt(a));
         }
-        if (toDelete.isEmpty()) {
-            return new ArrayList<>();
+        ArrayList<Long> result = toDelete.isEmpty()
+                ? new ArrayList<>()
+                : markMessagesAsDeletedInternal(key, toDelete, deleteFiles, 0, 0);
+        if (result == null) {
+            result = new ArrayList<>();
         }
-        ArrayList<Long> result = markMessagesAsDeletedInternal(key, toDelete, deleteFiles, 0, 0);
-        return result != null ? result : new ArrayList<>();
+        // retained dialogs are affected too (dialog list / last-message refresh)
+        for (int a = 0, N = retainedByDialog.size(); a < N; a++) {
+            long uid = retainedByDialog.keyAt(a);
+            if (!result.contains(uid)) {
+                result.add(uid);
+            }
+        }
+        return result;
     }
 
     public void markMessagesAsDeletedByRandoms(ArrayList<Long> messages) {
@@ -15526,20 +15549,22 @@ public class MessagesStorage extends BaseController {
                 cursor = database.queryFinalized(String.format(Locale.US, "SELECT r.mid, r.uid, m.out FROM randoms_v2 as r LEFT JOIN messages_v2 as m ON m.mid = r.mid AND m.uid = r.uid WHERE r.random_id IN(%s)", ids));
                 LongSparseArray<ArrayList<Integer>> dialogs = new LongSparseArray<>();
                 LongSparseArray<ArrayList<Integer>> retainedDialogs = new LongSparseArray<>();
+                HashSet<Long> seen = new HashSet<>();
                 long selfId = getUserConfig().getClientUserId();
                 while (cursor.next()) {
                     long dialogId = cursor.longValue(1);
                     int mid = cursor.intValue(0);
                     boolean incoming = !cursor.isNull(2) && cursor.intValue(2) == 0 && dialogId != selfId;
+                    if (!seen.add((dialogId << 32) ^ (mid & 0xffffffffL))) {
+                        continue;
+                    }
                     LongSparseArray<ArrayList<Integer>> target = incoming ? retainedDialogs : dialogs;
                     ArrayList<Integer> mids = target.get(dialogId);
                     if (mids == null) {
                         mids = new ArrayList<>();
                         target.put(dialogId, mids);
                     }
-                    if (!mids.contains(mid)) {
-                        mids.add(mid);
-                    }
+                    mids.add(mid);
                 }
                 cursor.dispose();
                 cursor = null;

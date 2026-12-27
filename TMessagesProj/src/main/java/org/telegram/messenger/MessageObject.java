@@ -2024,6 +2024,7 @@ public class MessageObject {
         messageText = formattedMessage;
         messageOwner = message;
         deletedByPeer = message != null && message.deletedByPeer; // [mod]
+        stripIncomingTtl(message); // [mod] view-once stays permanent even for messages stored before the patch
         localChannel = isChannel;
         localSupergroup = supergroup;
         localEdit = edit;
@@ -2080,6 +2081,7 @@ public class MessageObject {
         currentAccount = accountNum;
         messageOwner = message;
         deletedByPeer = message != null && message.deletedByPeer; // [mod]
+        stripIncomingTtl(message); // [mod] view-once stays permanent even for messages stored before the patch
         replyMessageObject = replyToMessage;
         eventId = eid;
         wasUnread = !messageOwner.out && messageOwner.unread;
@@ -10355,6 +10357,20 @@ public class MessageObject {
             return (getMedia(message) instanceof TLRPC.TL_messageMediaPhoto || getMedia(message) instanceof TLRPC.TL_messageMediaDocument) && getMedia(message).ttl_seconds != 0;
         }
         return false;
+    }
+
+    // [mod] Incoming view-once/timed media is permanent: clear TTL markers on the
+    // in-memory copy so old stored blobs (written before the storage-side strip)
+    // do not show countdown/expired UI. Outgoing messages are untouched.
+    private static void stripIncomingTtl(TLRPC.Message message) {
+        if (message != null && !message.out) {
+            if (message.media != null) {
+                message.media.ttl_seconds = 0;
+            }
+            message.ttl = 0;
+            message.destroyTime = 0;
+            message.destroyTimeMillis = 0;
+        }
     }
 
     public static boolean isSecretMedia(TLRPC.Message message) {

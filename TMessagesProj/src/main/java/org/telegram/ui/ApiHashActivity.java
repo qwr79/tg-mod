@@ -132,7 +132,20 @@ public class ApiHashActivity extends Activity {
                 PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         AlarmManager alarm = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
         if (alarm != null) {
-            alarm.set(AlarmManager.RTC, System.currentTimeMillis() + 200, pending);
+            // [mod] exact alarm when permitted: plain set() can be deferred by
+            // aggressive OEM power saving, leaving the app closed after save.
+            long at = System.currentTimeMillis() + 200;
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 31 && alarm.canScheduleExactAlarms()) {
+                    alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending);
+                } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending);
+                } else {
+                    alarm.set(AlarmManager.RTC, at, pending);
+                }
+            } catch (SecurityException e) {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending);
+            }
         } else {
             startActivity(intent);
         }

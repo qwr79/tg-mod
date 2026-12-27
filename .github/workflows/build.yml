@@ -56,14 +56,35 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ hashFiles('**/*.gradle', 'gradle.properties', 'settings.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-
 
+
+      - name: Set up ccache (native C/C++ compile cache)
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-arm64-${{ hashFiles('TMessagesProj/jni/CMakeLists.txt', '.gitmodules') }}
+          restore-keys: ccache-arm64-
+          max-size: 2G
+
+      - name: Reset ccache stats for this run
+        run: ccache --zero-stats || true
 
       - name: Inject signing keystore (from secret, if provided)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          SET=0
+          for v in "$KEYSTORE_BASE64" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
+            [ -n "$v" ] && SET=$((SET+1))
+          done
+          if [ "$SET" -ne 0 ] && [ "$SET" -ne 4 ]; then
+            echo "::error::Keystore secrets are incomplete ($SET/4 set). Set all of KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD, or none."
+            exit 1
+          fi
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > TMessagesProj/config/release.keystore
             echo "Using provided keystore"
@@ -76,12 +97,17 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CCACHE_LAUNCHER: ccache
         run: |
           EXTRA=""
           if [ -n "$KEYSTORE_PASSWORD" ]; then
             EXTRA="-PRELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD -PRELEASE_KEY_ALIAS=$KEY_ALIAS -PRELEASE_KEY_PASSWORD=$KEY_PASSWORD"
           fi
-          ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace $EXTRA
+          ./gradlew :TMessagesProj_App:assembleAfatDebug --build-cache --stacktrace $EXTRA
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

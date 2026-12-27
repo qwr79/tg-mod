@@ -15772,29 +15772,50 @@ public class MessagesController extends BaseController implements NotificationCe
     protected void deleteMessagesByPush(long dialogId, ArrayList<Integer> ids, long channelId) {
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             AndroidUtilities.runOnUIThread(() -> {
-                getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ids, channelId, false);
+                // [mod] anti-delete on push path too: retain incoming, remove only
+                // known own messages, leave unknown ids for storage partitioning
+                ArrayList<Integer> ownDeleted = new ArrayList<>();
                 if (channelId == 0) {
                     for (int b = 0, size2 = ids.size(); b < size2; b++) {
                         Integer id = ids.get(b);
                         MessageObject obj = dialogMessagesByIds.get(id);
-                        if (obj != null) {
+                        if (obj != null && !obj.isOut()) {
+                            obj.deletedByPeer = true;
+                            if (obj.messageOwner != null) {
+                                obj.messageOwner.deletedByPeer = true;
+                            }
+                        } else if (obj != null) {
                             obj.deleted = true;
+                            ownDeleted.add(id);
                         }
                     }
                 } else {
                     ArrayList<MessageObject> objs = dialogMessage.get(-channelId);
                     if (objs != null) {
-                        for (int i = 0; i < objs.size(); ++i) {
-                            MessageObject obj = objs.get(i);
-                            for (int b = 0, size2 = ids.size(); b < size2; b++) {
-                                if (obj.getId() == ids.get(b)) {
-                                    obj.deleted = true;
+                        for (int b = 0, size2 = ids.size(); b < size2; b++) {
+                            Integer id = ids.get(b);
+                            for (int i = 0; i < objs.size(); ++i) {
+                                MessageObject obj = objs.get(i);
+                                if (obj.getId() == id) {
+                                    if (!obj.isOut()) {
+                                        obj.deletedByPeer = true;
+                                        if (obj.messageOwner != null) {
+                                            obj.messageOwner.deletedByPeer = true;
+                                        }
+                                    } else {
+                                        obj.deleted = true;
+                                        ownDeleted.add(id);
+                                    }
                                     break;
                                 }
                             }
                         }
                     }
                 }
+                if (!ownDeleted.isEmpty()) {
+                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ownDeleted, channelId, false);
+                }
+                getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_CHAT);
             });
             getMessagesStorage().deletePushMessages(dialogId, ids);
             // [mod] anti-delete also on push-delivered deletions
@@ -19393,10 +19414,10 @@ public class MessagesController extends BaseController implements NotificationCe
                                 if (obj.messageOwner != null) {
                                     obj.messageOwner.deletedByPeer = true;
                                 }
-                            } else {
-                                if (obj != null) {
-                                    obj.deleted = true;
-                                }
+                            } else if (obj != null) {
+                                // only a known own message is removed from UI;
+                                // unknown ids are retained until storage partitions them
+                                obj.deleted = true;
                                 ownDeleted.add(id);
                             }
                         }
@@ -19419,10 +19440,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                 if (found.messageOwner != null) {
                                     found.messageOwner.deletedByPeer = true;
                                 }
-                            } else {
-                                if (found != null) {
-                                    found.deleted = true;
-                                }
+                            } else if (found != null) {
+                                found.deleted = true;
                                 ownDeleted.add(id);
                             }
                         }
