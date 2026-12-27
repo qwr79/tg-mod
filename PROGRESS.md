@@ -1,0 +1,183 @@
+# Telegram Pro 修改进度（第二阶段：补丁 + 构建流水线）
+
+日期：2026-12-27
+基础：官方 Telegram Android 13.4.6，源码在 `Telegram/`（浅克隆，子模块未拉）。
+显示名：**Telegram Pro**（用户定名）；包名 debug 后缀 `.beta`，与官方共存。
+api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WITH_API_HASH`，
+构建时由 CI Secret 注入，未写入任何文件。
+**状态：补丁已写完，未编译验证（本机无 Java/SDK），未登录账号，未 push。**
+
+## 补丁清单（改动文件 / 原理）
+
+所有补丁处都有 `// [mod]` 注释，可 `grep -rn "\[mod\]"` 定位、逐个回退。
+
+### 1. 账号上限 16
+- `messenger/UserConfig.java`：`MAX_ACCOUNT_DEFAULT_COUNT`/`MAX_ACCOUNT_COUNT` 3/4 → 16，
+  `getMaxAccountCount()` 直接返回 16（非 Premium 也不扣减）。
+- per-account 数组都按常量定长、数据库按 `account<N>/` 分目录，自动扩容。
+- 未验证：16 号全登录的内存/连接、切换 UI 滚动、通知 ID、小组件。
+
+### 2. 解除禁止保存/转发（本地保存/复制）
+- `messenger/MessagesController.java`：`isChatNoForwards` / `isUserNoForwards(UserFull)`
+  中央判定直接返回 false（覆盖私聊/群/频道大部分 UI 检查和截图限制）。
+- `messenger/MessagesStorage.java` `putMessagesInternal`：入站消息入库前剥离
+  `message.noforwards = false`，覆盖散落的消息级检查（含 FileLoader 存相册）。
+- 边界：本地保存/复制/截图可以；官方转发接口仍会被服务器拒绝（按约定不做下载重传转发）。
+
+### 3. 下载加速（Premium 档参数）
+- `messenger/FileLoadOperation.java`：`updateParams` 恒用 512KB chunk + 8 并发请求；
+  `updateDownloadByteBudget` 恒用 8 条下载连接 + 16MB 在途预算（官方非 Premium 是
+  2 连接/2MB）。不超过 8 连接（native 池和数组按 8 定长）。
+- 边界：服务器对非 Premium 限速封顶，效果锯齿式提速；流式播放/预加载分支未动。
+
+### 4. 显示下载速度
+- `ui/Cells/ChatMessageCell.java`：`onProgressDownload` 里用 ≥500ms 采样做指数滑动平均，
+  进度文字后拼 `· X MB/s`；窄气泡退化为百分比+速度。
+- 未做：PhotoViewer 里的下载进度不显示速度；上传速度不显示。
+
+### 5. 闪照/TTL 永久观看（含语音/圆视频、加密私聊限时媒体）
+- `putMessagesInternal` 入站剥离：`media.ttl_seconds = 0`（图片/视频/语音/圆视频的
+  view-once 与限时）、`message.ttl = 0` + `destroyTime = 0`（加密私聊自毁计时）。
+  出站消息不动，自己发闪照仍正常。
+- `MessagesStorage.emptyMessagesMedia` 改为 no-op（`BuildVars.MOD_ANTI_DELETE` 开关）：
+  这是 view-once 销毁的最终路径，兜底保护补丁前入库的消息和旧的待删任务。
+- `ui/ChatActivity.java` / `ui/PhotoViewer.java`：去掉加密私聊/noforwards 的
+  FLAG_SECURE（可截图；PhotoViewer 只保留付费媒体的 FLAG_SECURE）。
+- 边界：只能保已下载到本地的；没点开没下载就被服务器过期的救不回。对方仍可能看到
+  已查看回执；加密私聊截图仍可能触发系统截图检测给对方发通知（未改这条）。
+  语音/圆视频与图片走同一 ttl_seconds 剥离，理论覆盖，未实测。
+
+### 6. 防撤回（含加密私聊）— 已实现，未实测
+标记持久化：`TLRPC.Message.deletedByPeer`（custom 字段）经
+`MessageCustomParamsHelper` FLAG_17 存入 `custom_params`（messages_v2 + messages_topics），
+`MessageObject.deletedByPeer` 构造时同步，`ChatMessageCell` 在时间前显示「已撤回 ·」。
+
+普通私聊/群/频道：
+- `MessagesController` 删除 update 的 UI 段：内存中入站消息只标记不移除，
+  只对自己发的（其他设备删的）发 `messagesDeleted` 通知移除；
+  通知栏里的该消息通知仍撤掉；发 `updateInterfaces` 刷新标记。
+- `MessagesStorage.processPeerDeletedMessages(key, mids, deleteFiles)`（新增）：
+  按 `messages_v2.out` 分区——入站（out=0 且非收藏夹）保留并写标记，
+  自己发的和查不到的走原 `markMessagesAsDeletedInternal` 真删。
+  update 路径和 push 删除路径（`deleteMessagesByPush`）都改走它。
+- 自己在本机手动删、清空聊天、定时/快捷回复删除：走原路径，仍然有效。
+
+加密私聊（secret chats）：
+- 对方删除走解密后的 `TL_decryptedMessageActionDeleteMessages`（random_ids）→
+  `SecretChatHelper.pendingEncMessagesToDelete` → `processPendingEncMessages`：
+  内存中入站消息改为标记 `deletedByPeer`（自己发的仍隐藏）。
+- `MessagesStorage.markMessagesAsDeletedByRandoms` 改为 LEFT JOIN 查 `out` 分区：
+  入站保留+写标记，自己发的/查不到的走原删除（UI 通知、未读、删库、更新会话）。
+- 对方 `FlushHistory`（清空加密私聊历史）：改为忽略，本地副本保留
+  （`MOD_ANTI_DELETE` 开关控制）。自己主动删加密聊天/丢弃聊天不受影响。
+- 加密私聊限时媒体/自毁：入站 ttl 已剥离（见第 5 条），`createTaskForSecretChat`
+  查 `ttl > 0` 才会建自毁任务，剥离后不会建；自己发的自毁消息保持官方行为。
+
+已知边界/卡点（诚实标注）：
+- 只能保本地已收到并入库的消息；离线期间发了又删、从未加载的历史救不回。
+- 媒体没下载完就被撤回：消息行保留，但文件引用可能失效，只剩缩略图/空壳
+  （未做收到时预下载媒体）。
+- 频道管理员自己发的帖子在其他设备删除：靠 `out` 区分，预期 out=1 真删，未实测。
+- 频道 `updateChannelAvailableMessages`（历史下限）和普通聊天清空历史
+  （clearHistory）未拦截，仍会删本地。
+- 消息被编辑后重新入库可能覆盖 custom_params，标记可能丢失，未实测。
+- 未读计数：保留消息不走删库的未读扣减，未读数保持，是否符合预期需实测。
+- push 删除路径的内存 UI 仍先隐藏（存储层保留，重新进入聊天可见标记），未做 UI 分区。
+
+### 7. 应用名与图标
+- `res/values/strings.xml`：AppName/AppNameBeta → `Telegram Pro`
+  （其他语言的 strings 未改，英文名在各语言下基本通用；如需全语言再批量改）。
+- 图标：自绘蓝色渐变圆/圆角方 + 白色纸飞机（多边形手绘，非官方素材 1:1 复制），
+  右下橙色 `PRO` 角标区分；自适应图标前景同样加 PRO 角标，背景改深一点的蓝色，
+  去掉了 monochrome 纸飞机层。各密度 `ic_launcher*` / `icon_foreground*` 已替换。
+  旧的备用图标（icon_2~icon_6 等应用内可选图标）未动，默认图标已区分。
+
+### 8. 其他
+- `BuildVars`：APP_ID=33994260，APP_HASH 占位符；`SUPPORTS_PASSKEYS/FPNV` 关
+  （官方注释：只在官方 app id 上可用）；新增运行时开关 `MOD_ANTI_DELETE`。
+- `TMessagesProj_App/build.gradle`：afat flavor 只编 `arm64-v8a`
+  （构建插件写死了 flavor 名，不能随便加新 flavor）。
+
+## 构建流水线
+
+- workflow：`telegram-mod/.github/workflows/build.yml`，已同步一份到
+  `Telegram/.github/workflows/build.yml`（push 源码仓库时直接生效）。
+  内容：checkout 带子模块浅拉、JDK 17、sdkmanager 装 SDK36/build-tools 36.0.0/
+  NDK 27.2.12479018/CMake 3.22.1、Gradle 缓存、Secret 注入 api_hash 和 keystore、
+  `./gradlew :TMessagesProj_App:assembleAfatDebug`、APK artifact（保留 14 天）。
+- 需要的 Secrets：`TG_API_HASH`（必填）、`KEYSTORE_BASE64`/`KEYSTORE_PASSWORD`/
+  `KEY_ALIAS`/`KEY_PASSWORD`（强烈建议；不填则用仓库 dummy keystore 只能首测，
+  换签名重装会丢本地防撤回数据。keystore 生成命令写在 workflow 注释里，
+  生成后务必备份）。
+- 本地编译评估：需装 JDK17 + SDK36 + NDK + CMake（数 GB）并拉 28 个子模块；
+  本机约 7.8GB 内存，`gradle.properties` 默认 `-Xmx8g` 已超整机，NDK 并行编译
+  ffmpeg/boringssl/webrtc 极易 OOM。降配尝试法：`-Xmx3g`、
+  `org.gradle.parallel=false`、`--max-workers=2`、加 swap，只编 arm64 debug，
+  预计数小时且仍可能中途失败。不推荐，Actions（4 核/16GB）是主路线。
+- 推送：google-services.json 是仓库 dummy，FCM 推送大概率不正常（后台通知延迟）。
+  要正常推送需自己的 Firebase 项目；先无推送试用也可以。
+
+## 还缺什么（下一步前置）
+
+1. GitHub 仓库 + 登录授权：用谁的账号、私有还是公开（公开则补丁代码公开，
+   机密绝不能提交；私有有 Actions 免费额度）。本机 gh 未登录，未 push。
+2. api_hash：由用户安全填入仓库 Secret `TG_API_HASH`（不发聊天明文）。
+3. 固定签名 keystore：生成一次、备份、填入 Secrets（或先 dummy 首测）。
+4. 测试小号（先别登主号）+ 配合发送/撤回/闪照的另一个号；测 16 账号需多个号。
+
+## 实机测试清单（出包后逐项过）
+
+- [ ] 装机（与官方共存）、小号登录、收发消息、通知是否到达
+- [ ] 防撤回：私聊/群/频道对方撤回文字/图片/文件 → 保留+「已撤回」标记；
+      重启 App 后标记还在；自己在另一设备删自己的 → 正常消失；
+      本机手动删保留消息 → 能删掉
+- [ ] 加密私聊：对方撤回文字/媒体 → 保留+标记；对方清空历史 → 本地还在；
+      限时媒体到期后仍可看/保存；截图是否通知对方
+- [ ] 闪照：普通私聊 view-once 照片/视频/语音/圆视频 → 反复看、可保存到相册；
+      限时（10 秒）媒体到期后仍在
+- [ ] 禁止保存的群/频道/私聊：保存图片/视频/文件、复制文字、截图
+- [ ] 下载大文件：速度显示是否出现且合理；与官方版同文件对比耗时（非 Premium）
+- [ ] 加账号到第 5 个、第 16 个：切换、通知、重启、内存占用
+- [ ] 未读数、会话列表最后一条在对方撤回后是否正常
+
+## 第三阶段构建记录（2026-12-27）
+
+- 公开 fork：https://github.com/qwr79/tg-mod （官方 DrKLO/Telegram 的 fork，
+  只推补丁提交，未改可见性，未设置任何 Secrets）。
+- 设计变更（用户要求）：api_hash 不打包进 APK、不走 GitHub Secret 注入。
+  改为首次启动在登录前弹出填写页 `ApiHashActivity`：api_id 可编辑（默认
+  33994260），api_hash 校验 32 位十六进制，存入私有 SharedPreferences
+  （`apiCredentials`），保存后重启进程进登录；没填不许进登录
+  （`LaunchActivity` 拦截 + `postInitApplication` 守卫，ConnectionsManager
+  初始化前在 `ApplicationLoader.onCreate` 读出赋值 `BuildVars.APP_ID/APP_HASH`）。
+  BuildVars 里是全零 dummy hash，workflow 已去掉 TG_API_HASH 注入。
+  改 hash 的入口：暂未加设置页入口；需要改时清除应用数据后重新填写
+  （已有会话与 api_id 绑定，本来就要清数据重新登录，填写页文案已提示）。
+- 第 1 轮构建（补丁版，dummy hash）：run 52023752671
+  https://github.com/qwr79/tg-mod/actions/runs/52023752671
+  结果 success，耗时 56m37s，无编译错误需修。
+- 第 2 轮构建（带填写页）：run 52030091178，见下方最终记录。
+- 第 2 轮构建结果：success，耗时 45m6s，run
+  https://github.com/qwr79/tg-mod/actions/runs/52030091178
+  artifact `telegram-pro-arm64-debug` 约 73 MB（73,040,855 bytes）。
+  本地下载 artifact 时被出站权限审批拦住（productionresultssa32.blob.core.windows.net
+  待用户批准），APK 尚未落到本地核对包名；批准后可
+  `gh run download 52030091178 -R qwr79/tg-mod -n telegram-pro-arm64-debug`
+  下载到 `telegram-mod/` 再用 aapt/unzip 核对（预期包名 org.telegram.messenger.beta）。
+  两轮均无编译错误需修。APK 内只有全零 dummy hash，首次启动填真 hash 后才能登录。
+
+## 2026-12-27 包名 .pro + 13 条真 bug 修复 + 缓存提速
+
+- 包名：debug applicationIdSuffix `.beta` -> `.pro`（org.telegram.messenger.pro），
+  与已装 11.9.1 beta 版共存；google-services dummy、BuildVars.isBetaApp、workflow 文案同步，
+  provider authority 用 ${applicationId} 自动跟随。提交 6c940fc，run 52070245127 成功 1h6m22s，
+  APK apk/TelegramPro-13.4.6-arm64-pro.apk（76,951,071 bytes，lib/arm64-v8a 4 个 .so）。
+- REVIEW.md 13 条真 bug 全修（误报未动），与缓存改造同轮推送构建，细节见最终报告。
+- 缓存：ccache-action（2G，key 含 CMakeLists/.gitmodules）+ CMake compiler launcher
+  （仅 CI 环境变量开启）+ Gradle --build-cache（build-cache 目录在已缓存的 ~/.gradle/caches 内）
+  + cache key 补 gradle.properties/settings.gradle + keystore secrets 一致性校验。
+  未缓存 .cxx 中间产物：ninja 按 mtime 判断，恢复后源码时间更新会全量重编，且体积大易脏。
+- 修复+缓存轮：提交 5102657，run 52078980545 成功 43m38s（ccache 冷缓存首轮：
+  6515 次编译调用 0 命中，填充 1.3GB/2G；下一轮原生编译应大部命中，
+  但 -flto=full 链接和 Java/dex 不走 ccache，预期明显缩短但不会到几分钟）。
+  新 APK apk/TelegramPro-13.4.6-arm64-pro-fixed.apk（76,951,985 bytes）。
