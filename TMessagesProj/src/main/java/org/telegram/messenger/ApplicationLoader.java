@@ -48,7 +48,6 @@ import org.telegram.ui.IUpdateLayout;
 import org.telegram.ui.LauncherIconController;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Locale;
 
 public class ApplicationLoader extends Application {
@@ -190,83 +189,13 @@ public class ApplicationLoader extends Application {
         return null;
     }
 
-    private static final ArrayList<Runnable> startupTasks = new ArrayList<>();
-    private static boolean waitingForDialogs;
-    private static final Runnable startupFallback = ApplicationLoader::onDialogsDrawn;
-
-    // Delay only cold-start work. Later calls keep their caller's thread and ordering.
-    public static void runAfterDialogsDrawn(Runnable task) {
-        synchronized (startupTasks) {
-            if (waitingForDialogs) {
-                startupTasks.add(task);
-                return;
-            }
-        }
-        task.run();
+    // [mod] Slot zero owns global preferences, the push timestamp and the
+    // contacts observer. The selected slot may still be on the login screen.
+    private static boolean needsStartup(int account) {
+        return account == 0 || account == UserConfig.selectedAccount || UserConfig.getInstance(account).isClientActivated();
     }
 
-    public static void runAfterDialogsDrawn(int account, Runnable task) {
-        final UserConfig config = UserConfig.getInstance(account);
-        final long userId = config.getClientUserId();
-        runAfterDialogsDrawn(() -> {
-            if (config.getClientUserId() == userId) {
-                task.run();
-            }
-        });
-    }
-
-    public static void onDialogsDrawn() {
-        synchronized (startupTasks) {
-            if (!waitingForDialogs) {
-                return;
-            }
-            waitingForDialogs = false;
-            AndroidUtilities.cancelRunOnUIThread(startupFallback);
-            // Never run the work inside dispatchDraw.
-            for (Runnable task : startupTasks) {
-                AndroidUtilities.runOnUIThread(task);
-            }
-            startupTasks.clear();
-        }
-    }
-
-    // Switching can overtake the background queue. Only wait for the target's
-    // lazy constructors, never join the queue or replay the startup side effects.
-    public static void ensureAccountReady(int account) {
-        MessagesController messages = MessagesController.getInstance(account);
-        // A service can have read account preferences before identity discovery.
-        TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
-        if (user != null && messages.getUser(user.id) == null) {
-            messages.putUser(user, true);
-        }
-        ConnectionsManager.getInstance(account);
-    }
-
-    private static void startAccount(int account, long userId, Runnable notifyPremium) {
-        UserConfig config = UserConfig.getInstance(account);
-        if (config.getClientUserId() != userId) {
-            return;
-        }
-        ensureAccountReady(account);
-        if (config.getClientUserId() != userId) {
-            return;
-        }
-        if (userId != 0) {
-            if (notifyPremium != null) {
-                notifyPremium.run();
-            }
-            SendMessagesHelper.getInstance(account).checkUnsentMessages();
-            FeedReports.resume(account);
-        }
-        AndroidUtilities.runOnUIThread(() -> runAfterDialogsDrawn(() -> {
-            if (config.getClientUserId() == userId) {
-                ContactsController.getInstance(account).checkAppAccount();
-                DownloadController.getInstance(account);
-            }
-        }));
-    }
-
-    public static synchronized void postInitApplication() {
+    public static void postInitApplication() {
         if (applicationInited || applicationContext == null) {
             return;
         }
@@ -276,24 +205,7 @@ public class ApplicationLoader extends Application {
             return;
         }
         applicationInited = true;
-        synchronized (startupTasks) {
-            waitingForDialogs = true;
-        }
-        // Push, widgets, login, passcode and deep links may never draw a list.
-        AndroidUtilities.runOnUIThread(startupFallback, 5000);
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
-
-        // Start preferences reads together. Slot zero stores selectedAccount even
-        // if logged out. Restore it before locale initialization can use it.
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            UserConfig.getInstance(a).getPreferences();
-        }
-        Runnable[] premiumCallbacks = new Runnable[UserConfig.MAX_ACCOUNT_COUNT];
-        premiumCallbacks[0] = UserConfig.getInstance(0).loadConfigForStartup();
-        final int selected = UserConfig.selectedAccount;
-        if (selected != 0) {
-            premiumCallbacks[selected] = UserConfig.getInstance(selected).loadConfigForStartup();
-        }
 
         try {
             LocaleController.getInstance(); //TODO improve
@@ -314,6 +226,7 @@ public class ApplicationLoader extends Application {
 
                     boolean isSlow = isConnectionSlow();
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                        // Include a login in progress, but never open unused slots here.
                         ConnectionsManager manager = ConnectionsManager.getInstanceIfCreated(a);
                         if (manager != null) {
                             manager.checkConnection();
@@ -351,27 +264,39 @@ public class ApplicationLoader extends Application {
 
         SharedConfig.loadConfig();
         SharedPrefsHelper.init(applicationContext);
-        // Keep identity discovery synchronous for push routing, contact reconciliation
-        // and account selectors. Empty slots never need controller prewarming.
-        for (int a = 1; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            if (a != selected) {
-                premiumCallbacks[a] = UserConfig.getInstance(a).loadConfigForStartup();
-            }
-        }
-        runAfterDialogsDrawn(ContactsController::registerContactsObserver);
-        startAccount(selected, UserConfig.getInstance(selected).getClientUserId(), premiumCallbacks[selected]);
-        SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(selected).getCurrentTime() + "__";
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            if (a != selected && UserConfig.getInstance(a).isClientActivated()) {
-                final int account = a;
-                final long userId = UserConfig.getInstance(a).getClientUserId();
-                Utilities.globalQueue.postRunnable(() -> startAccount(account, userId, premiumCallbacks[account]));
+            UserConfig.getInstance(a).loadConfig();
+            if (!needsStartup(a)) {
+                continue;
+            }
+            MessagesController.getInstance(a);
+            if (a == 0) {
+                SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(a).getCurrentTime() + "__";
+            } else {
+                ConnectionsManager.getInstance(a);
+            }
+            TLRPC.User user = UserConfig.getInstance(a).getCurrentUser();
+            if (user != null) {
+                MessagesController.getInstance(a).putUser(user, true);
+                SendMessagesHelper.getInstance(a).checkUnsentMessages();
+                FeedReports.resume(a);
             }
         }
 
         ApplicationLoader app = (ApplicationLoader) ApplicationLoader.applicationContext;
         app.initPushServices();
+        if (BuildVars.LOGS_ENABLED) {
+            FileLog.d("app initied");
+        }
+
         MediaController.getInstance();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (!needsStartup(a)) {
+                continue;
+            }
+            ContactsController.getInstance(a).checkAppAccount();
+            DownloadController.getInstance(a);
+        }
         BillingController.getInstance().startConnection();
         // HTML widgets: the isolated engine's process up front, after the app's own start, so that a widget's first
         // frame does not wait for it.
@@ -405,6 +330,8 @@ public class ApplicationLoader extends Application {
         if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
             return;
         }
+
+        StartupCrashReport.install(this);
 
         // AndroidUtilities must be initialized before FileLog
         final String helloWorld = AndroidUtilities.getHelloWorld();
@@ -496,9 +423,7 @@ public class ApplicationLoader extends Application {
         if (preferences.contains("pushService")) {
             enabled = preferences.getBoolean("pushService", true);
         } else {
-            int account = UserConfig.selectedAccount;
-            SharedPreferences main = account == 0 ? MessagesController.getGlobalMainSettings() : MessagesController.getMainSettings(account);
-            enabled = main.getBoolean("keepAliveService", false);
+            enabled = MessagesController.getMainSettings(UserConfig.selectedAccount).getBoolean("keepAliveService", false);
         }
         if (enabled) {
             try {

@@ -101,6 +101,7 @@ import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.AnimationNotificationsLocker;
 import org.telegram.messenger.ApiCredentials;
+import org.telegram.messenger.StartupCrashReport;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.AutoDeleteMediaTask;
 import org.telegram.messenger.BackupAgent;
@@ -399,10 +400,24 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     }
 
     private FrameMetricsOverlayView frameMetricsOverlayView;
+    private boolean redirectedBeforeInit;
     // private RefreshRateController refreshRateController;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // [mod] Show the previous failure before re-entering account startup.
+        String report = StartupCrashReport.take();
+        if (report != null || !ApiCredentials.isConfigured(this)) {
+            redirectedBeforeInit = true;
+            super.onCreate(null);
+            if (report != null) {
+                startActivity(new Intent(this, CrashReportActivity.class).putExtra(CrashReportActivity.REPORT, report));
+            } else {
+                startActivity(new Intent(this, ApiHashActivity.class));
+            }
+            finish();
+            return;
+        }
         isActive = true;
         activeInstanceCount++;
         if (BuildVars.DEBUG_VERSION) {
@@ -416,12 +431,6 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
 
         instance = this;
-        // [mod] First launch without a user-entered api_hash: fill-in screen before login.
-        if (!ApiCredentials.isConfigured(this)) {
-            startActivity(new Intent(this, ApiHashActivity.class));
-            finish();
-            return;
-        }
         ApplicationLoader.postInitApplication();
         AndroidUtilities.checkDisplaySize(this, getResources().getConfiguration());
         currentAccount = UserConfig.selectedAccount;
@@ -684,9 +693,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 final View view = getWindow().getDecorView().getRootView();
                 view.getViewTreeObserver().addOnGlobalLayoutListener(onGlobalLayoutListener = () -> {
                     int height = view.getMeasuredHeight();
-                    if (BuildVars.LOGS_ENABLED) {
-                        FileLog.d("height = " + height + " displayHeight = " + AndroidUtilities.displaySize.y);
-                    }
+                    FileLog.d("height = " + height + " displayHeight = " + AndroidUtilities.displaySize.y);
                     height -= AndroidUtilities.navigationBarHeight;
                     height -= AndroidUtilities.statusBarHeight;
                     if (height > dp(100) && height < AndroidUtilities.displaySize.y && height + dp(100) > AndroidUtilities.displaySize.y) {
@@ -1237,7 +1244,6 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (account == UserConfig.selectedAccount || !UserConfig.isValidAccount(account)) {
             return;
         }
-        ApplicationLoader.ensureAccountReady(account);
         switchingAccount = true;
 
         ConnectionsManager.getInstance(currentAccount).setAppPaused(true, false);
@@ -7129,6 +7135,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     @Override
     protected void onDestroy() {
+        if (redirectedBeforeInit) {
+            super.onDestroy();
+            return;
+        }
         GramWalletStorageAuth.onActivityDestroyed(this);
         PipCoordinator.getInstance().onActivityDestroy(this);
         isActive = false;
@@ -7266,12 +7276,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             ApplicationLoader.mainInterfacePausedStageQueue = false;
             ApplicationLoader.mainInterfacePausedStageQueueTime = System.currentTimeMillis();
         });
-        ApplicationLoader.runAfterDialogsDrawn(() -> {
-            if (instance == this && isResumed && !isFinishing()) {
-                checkFreeDiscSpace(0);
-                MediaController.checkGallery();
-            }
-        });
+        checkFreeDiscSpace(0);
+        MediaController.checkGallery();
         onPasscodeResume();
         if (passcodeDialog == null || passcodeDialog.passcodeView.getVisibility() != View.VISIBLE) {
             actionBarLayout.onResume();

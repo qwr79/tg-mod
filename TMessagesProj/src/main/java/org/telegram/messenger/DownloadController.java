@@ -274,7 +274,7 @@ public class DownloadController extends BaseController implements NotificationCe
             currentWifiPreset = preferences.getInt("currentWifiPreset", 3);
             currentRoamingPreset = preferences.getInt("currentRoamingPreset", 3);
             if (!newConfig) {
-                preferences.edit().putBoolean("newConfig", true).apply();
+                preferences.edit().putBoolean("newConfig", true).commit();
             }
         } else {
             int[] mobileDataDownloadMask = new int[4];
@@ -317,7 +317,7 @@ public class DownloadController extends BaseController implements NotificationCe
             editor.putInt("currentMobilePreset", currentMobilePreset = 3);
             editor.putInt("currentWifiPreset", currentWifiPreset = 3);
             editor.putInt("currentRoamingPreset", currentRoamingPreset = 3);
-            editor.apply();
+            editor.commit();
         }
 
         AndroidUtilities.runOnUIThread(() -> {
@@ -327,15 +327,9 @@ public class DownloadController extends BaseController implements NotificationCe
             getNotificationCenter().addObserver(DownloadController.this, NotificationCenter.fileUploadProgressChanged);
             getNotificationCenter().addObserver(DownloadController.this, NotificationCenter.httpFileDidLoad);
             getNotificationCenter().addObserver(DownloadController.this, NotificationCenter.httpFileDidFailedLoad);
+            loadAutoDownloadConfig(false);
         });
 
-        // First-frame cells can request a controller early. Keep the presets and
-        // file observers available, but defer the initial scan and sticky broadcast.
-        ApplicationLoader.runAfterDialogsDrawn(this::startAutoDownloadChecks);
-    }
-
-    private void startAutoDownloadChecks() {
-        AndroidUtilities.runOnUIThread(() -> loadAutoDownloadConfig(false));
         BroadcastReceiver networkStateReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {

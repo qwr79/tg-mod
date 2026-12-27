@@ -214,6 +214,11 @@
         </activity-alias>
 
         <activity
+            android:name="org.telegram.ui.CrashReportActivity"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:exported="false" />
+
+        <activity
             android:name="org.telegram.ui.ApiHashActivity"
             android:theme="@android:style/Theme.Material.Light.NoActionBar"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|uiMode|smallestScreenSize|screenLayout"
