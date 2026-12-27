@@ -82,7 +82,11 @@ public final class StartupCrashReport {
             report = error.getClass().getName();
         }
         try {
-            writeAtomically(javaFile, out -> out.writeUTF(report));
+            writeAtomically(javaFile, out -> {
+                DataOutputStream dataOut = new DataOutputStream(out);
+                dataOut.writeUTF(report);
+                dataOut.flush();
+            });
         } catch (Throwable ignored) {
             // Fallback: class name only, plain text.
             try {
@@ -104,7 +108,7 @@ public final class StartupCrashReport {
         }
         text.append(error.getClass().getName());
         StackTraceElement[] frames = error.getStackTrace();
-        for (int i = 0; i < Math.min(frames.length, 32) && text.length() < 8000; i++) {
+        for (int i = 0; i < Math.min(frames.length, 32) && text.length() < 7000; i++) {
             StackTraceElement frame = frames[i];
             text.append("\n\n").append(frame.getClassName()).append('.')
                     .append(frame.getMethodName()).append("  L").append(frame.getLineNumber());
@@ -149,6 +153,7 @@ public final class StartupCrashReport {
         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             writer.write(out);
+            out.flush();
             out.getFD().sync();
         }
         if (!tmp.renameTo(target)) {
