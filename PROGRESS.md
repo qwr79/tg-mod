@@ -416,3 +416,31 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
 - 待真机验证：覆盖安装冷启动；若错误页再现，截图须含线程名、ICCE
   message、cause 链与最后到达阶段——据此定位具体类/方法与队列；
   若能正常进入，说明 dsfix 本体可能本就没崩（旧报告误报）。
+
+## 2026-12-27 dsfix2 原生 SIGSEGV + DeepSeek 原生 16 槽修复（dsfix3）
+
+- 用户装 dsfix2 后错误页：Android 系统记录原生代码崩溃状态码 11
+  （SIGSEGV），最后到达阶段 launchActivity_first_frame。首帧后原生段错误，
+  与已知原生槽位冲突吻合：Java 16 槽全槽位初始化，原生上限 5，
+  4-15 槽映射同一 instance4，init 无防护反复 pthread_create 网络线程 +
+  loadConfig 覆盖，多线程同时 select 同一实例竞态；jniEnv 仅 5 项而
+  回调按原始编号访问越界。能用版同样全槽位初始化却正常，属竞态概率差异，
+  根因判断为该冲突（证据链完整，真机验证待 dsfix3）。
+- DeepSeek（deepseek/native16-fix，diff 格式）：Defines.h 原生
+  MAX_ACCOUNT_COUNT 5->16（jniEnv 随宏扩容）；getInstance 0-15 每槽
+  独立 static 实例；init 加 initialized 标志 + mutex 幂等防护，重复
+  init 直接返回，不再重复建线程/loadConfig。力工审查补越界钳制
+  （<0->0，>=16->15，default 与 case15 共用 instance15，避免 DS 原稿
+  default 另建同号实例），并顺手 workflow 加 CCACHE_COMPILERCHECK=content
+  （构建配置改动已申报）。未动防撤回/闪照/禁止保存、包名、签名。
+- 合并 master 00d62ae，构建 run 52133713886 成功，总时长 32m14s
+  （原生头文件改动触发较多重编译）；ccache 仍 0/1630 命中（改校验模式
+  本轮旧条目失效，下轮验证），缓存 3.5/4.0GB。mapping artifact 本轮
+  确认上传（telegram-pro-mapping 18,674,129 bytes）。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-dsfix3.apk，45,515,530 bytes，
+  包名 org.telegram.messenger.pro，仅 arm64 4 个 .so，签名证书
+  SHA-256 指纹 a08d7dc3...29ab 与现版一致，
+  sha256 96f2475d10a71809e00c717ac9a1dd8d6fce8e81d65ea11bb4f9b7e23d14ee75。
+- 待真机验证：覆盖安装单账号连续冷启动 3 次、切网络/VPN、切号；
+  若仍闪退截图错误页（阶段+状态码）；正常后可逐步登录多账号验证
+  16 槽（原生已扩容，仍建议小号先行）。
