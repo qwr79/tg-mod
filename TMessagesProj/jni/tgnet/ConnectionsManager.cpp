@@ -152,9 +152,44 @@ ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
             static ConnectionsManager instance3(3);
             return instance3;
         case 4:
-        default:
             static ConnectionsManager instance4(4);
             return instance4;
+        case 5:
+            static ConnectionsManager instance5(5);
+            return instance5;
+        case 6:
+            static ConnectionsManager instance6(6);
+            return instance6;
+        case 7:
+            static ConnectionsManager instance7(7);
+            return instance7;
+        case 8:
+            static ConnectionsManager instance8(8);
+            return instance8;
+        case 9:
+            static ConnectionsManager instance9(9);
+            return instance9;
+        case 10:
+            static ConnectionsManager instance10(10);
+            return instance10;
+        case 11:
+            static ConnectionsManager instance11(11);
+            return instance11;
+        case 12:
+            static ConnectionsManager instance12(12);
+            return instance12;
+        case 13:
+            static ConnectionsManager instance13(13);
+            return instance13;
+        case 14:
+            static ConnectionsManager instance14(14);
+            return instance14;
+        case 15:
+            static ConnectionsManager instance15(15);
+            return instance15;
+        default:
+            static ConnectionsManager instanceMax(MAX_ACCOUNT_COUNT - 1);
+            return instanceMax;
     }
 }
 
@@ -3856,6 +3891,14 @@ void ConnectionsManager::applyDnsConfig(NativeByteBuffer *buffer, std::string ph
 }
 
 void ConnectionsManager::init(uint32_t version, int32_t layer, int32_t apiId, std::string deviceModel, std::string systemVersion, std::string appVersion, std::string langCode, std::string systemLangCode, std::string configPath, std::string logPath, std::string regId, std::string cFingerpting, std::string installerId, std::string packageId, int32_t timezoneOffset, int64_t userId, bool userPremium, bool isPaused, bool enablePushConnection, bool hasNetwork, int32_t networkType, int32_t performanceClass) {
+    pthread_mutex_lock(&mutex);
+    if (initialized) {
+        pthread_mutex_unlock(&mutex);
+        if (LOGS_ENABLED) DEBUG_W("account%u: init called again, skipping", instanceNum);
+        return;
+    }
+    initialized = true;
+    pthread_mutex_unlock(&mutex);
     currentVersion = version;
     currentLayer = layer;
     currentApiId = apiId;

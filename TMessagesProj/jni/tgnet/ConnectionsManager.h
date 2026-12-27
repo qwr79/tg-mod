@@ -308,6 +308,7 @@ private:
 
     bool rustEngineRequested = false;
     bool engineMode = false;
+    bool initialized = false;
     EngineState *engine = nullptr;
 
     friend class ConnectionSocket;
