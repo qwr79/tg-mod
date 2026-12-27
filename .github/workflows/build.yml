@@ -71,7 +71,7 @@ jobs:
             echo "::warning::KEYSTORE_BASE64 not set, using dummy keystore from repo (test only)"
           fi
 
-      - name: Build arm64 debug APK (package org.telegram.messenger.beta)
+      - name: Build arm64 debug APK (package org.telegram.messenger.pro)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
