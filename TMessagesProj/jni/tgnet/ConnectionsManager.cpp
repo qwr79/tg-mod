@@ -138,6 +138,11 @@ ConnectionsManager::~ConnectionsManager() {
 }
 
 ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
+    if (instanceNum < 0) {
+        instanceNum = 0;
+    } else if (instanceNum >= MAX_ACCOUNT_COUNT) {
+        instanceNum = MAX_ACCOUNT_COUNT - 1;
+    }
     switch (instanceNum) {
         case 0:
             static ConnectionsManager instance0(0);
@@ -185,11 +190,9 @@ ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
             static ConnectionsManager instance14(14);
             return instance14;
         case 15:
+        default:
             static ConnectionsManager instance15(15);
             return instance15;
-        default:
-            static ConnectionsManager instanceMax(MAX_ACCOUNT_COUNT - 1);
-            return instanceMax;
     }
 }
 

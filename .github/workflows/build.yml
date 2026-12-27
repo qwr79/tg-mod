@@ -98,6 +98,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           CCACHE_LAUNCHER: ccache
+          CCACHE_COMPILERCHECK: content
         run: |
           EXTRA=""
           if [ -n "$KEYSTORE_PASSWORD" ]; then
