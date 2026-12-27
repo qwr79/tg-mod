@@ -189,12 +189,6 @@ public class ApplicationLoader extends Application {
         return null;
     }
 
-    // [mod] Slot zero owns global preferences, the push timestamp and the
-    // contacts observer. The selected slot may still be on the login screen.
-    private static boolean needsStartup(int account) {
-        return account == 0 || account == UserConfig.selectedAccount || UserConfig.getInstance(account).isClientActivated();
-    }
-
     public static void postInitApplication() {
         if (applicationInited || applicationContext == null) {
             return;
@@ -226,11 +220,7 @@ public class ApplicationLoader extends Application {
 
                     boolean isSlow = isConnectionSlow();
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                        // Include a login in progress, but never open unused slots here.
-                        ConnectionsManager manager = ConnectionsManager.getInstanceIfCreated(a);
-                        if (manager != null) {
-                            manager.checkConnection();
-                        }
+                        ConnectionsManager.getInstance(a).checkConnection();
                         FileLoader.getInstance(a).onNetworkChanged(isSlow);
                     }
                 }
@@ -264,11 +254,8 @@ public class ApplicationLoader extends Application {
 
         SharedConfig.loadConfig();
         SharedPrefsHelper.init(applicationContext);
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
-            if (!needsStartup(a)) {
-                continue;
-            }
             MessagesController.getInstance(a);
             if (a == 0) {
                 SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(a).getCurrentTime() + "__";
@@ -290,10 +277,7 @@ public class ApplicationLoader extends Application {
         }
 
         MediaController.getInstance();
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            if (!needsStartup(a)) {
-                continue;
-            }
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             ContactsController.getInstance(a).checkAppAccount();
             DownloadController.getInstance(a);
         }
@@ -312,6 +296,7 @@ public class ApplicationLoader extends Application {
 
     @Override
     public void onCreate() {
+        StartupCrashReport.install(this);
         applicationLoaderInstance = this;
         try {
             applicationContext = getApplicationContext();
@@ -330,8 +315,6 @@ public class ApplicationLoader extends Application {
         if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
             return;
         }
-
-        StartupCrashReport.install(this);
 
         // AndroidUtilities must be initialized before FileLog
         final String helloWorld = AndroidUtilities.getHelloWorld();

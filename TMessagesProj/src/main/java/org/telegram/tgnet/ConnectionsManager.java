@@ -198,13 +198,6 @@ public class ConnectionsManager extends BaseController {
     private static int lastClassGuid = 1;
     
     private static final ConnectionsManager[] Instance = new ConnectionsManager[UserConfig.MAX_ACCOUNT_COUNT];
-
-    // [mod] Use the same monitor as construction. A network change must not
-    // construct a manager just to notify it.
-    public static synchronized ConnectionsManager getInstanceIfCreated(int num) {
-        return Instance[num];
-    }
-
     public static ConnectionsManager getInstance(int num) {
         ConnectionsManager localInstance = Instance[num];
         if (localInstance == null) {
