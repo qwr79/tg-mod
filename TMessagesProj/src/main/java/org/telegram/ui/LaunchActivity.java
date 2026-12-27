@@ -406,7 +406,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // [mod] Show the previous failure before re-entering account startup.
-        String report = StartupCrashReport.take();
+        String report = StartupCrashReport.take(this);
         if (report != null || !ApiCredentials.isConfigured(this)) {
             redirectedBeforeInit = true;
             super.onCreate(null);
