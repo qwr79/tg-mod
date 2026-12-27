@@ -65,7 +65,7 @@ jobs:
         with:
           key: ccache-arm64-${{ hashFiles('TMessagesProj/jni/CMakeLists.txt', '.gitmodules') }}
           restore-keys: ccache-arm64-
-          max-size: 2G
+          max-size: 4G
 
       - name: Reset ccache stats for this run
         run: ccache --zero-stats || true

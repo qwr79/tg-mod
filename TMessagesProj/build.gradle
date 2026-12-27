@@ -158,6 +158,13 @@ android {
     defaultConfig {
         minSdk 23
 
+        // [mod] arm64 only: without this the library CMake builds all 4 ABIs
+        // even though the afat app flavor filters to arm64-v8a (~44 min wasted
+        // per CI build). Applies to all CMake targets incl. twidget.
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+
         vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
 
         multiDexEnabled true
