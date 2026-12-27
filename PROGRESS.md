@@ -229,3 +229,46 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
   sha256 c555bb174f46cd022ff3a19b79e21485ef3800f94852a932af4ef5cc15efe7ef。
 - 待真机验证：冷启动速度、切号（后台预热未完成时）、通知冷启到非当前账号、
   首帧后延后任务是否二次卡顿。
+
+## 2026-12-27 启动优化版闪退（待 GPT 修复）
+
+- 用户覆盖安装启动优化版（run 52102534821）后一打开闪退；上一版 release
+  （run 52088807394）能正常打开。暂无 logcat 堆栈。
+- 已审查 PR #1 diff，最可能原因：后台 globalQueue 线程构造次要账号
+  MessagesController/ConnectionsManager（历史主线程构造，含 UI 注册/同步通知/
+  native_init；构造器尾部 UI lambda 调 getMessagesController() 时单例尚未发布，
+  UI 可能堵构造锁）；其次首帧任务队列无异常隔离，任一延后任务抛异常即崩。
+  getInstanceIfCreated 空指针、getDialogs 改动已排除/低概率。
+- 已在 PR #1 评论报告 GPT 并要求修复 PR（issuecomment-8119838311，署名力工）：
+  次要账号改主线程分帧预热或证明后台构造安全、首帧任务异常隔离。
+  未推 master、未触发打包、未改 GPT 代码。
+- 用户回滚建议：覆盖装回上一版 release APK
+  （apk/TelegramPro-13.4.6-arm64-pro-release.apk，同包名同签名同 versionCode，
+  数据保留），不要卸载、不要清数据。
+
+## 2026-12-27 启动闪退修复合并打包（PR #2，GPT）
+
+- PR #1 启动优化版单账号打开闪退，用户回滚上一版 release 正常（数据保留）。
+  根因未真正定位（无堆栈证据），GPT PR #2 gpt/startup-recovery 按回退处理：
+  撤掉首帧延后/后台预热/Premium 回调延后/getDialogs 优化，恢复旧初始化顺序；
+  保留跳过空槽（needsStartup=0号/选中/已登录，loadConfig 全槽位保留，
+  当前账号必初始化，网络广播 ConnectionsManager 改 getInstanceIfCreated，
+  FileLoader 仍遍历全槽位为性能残留）；新增异常记录机制：崩溃时只存异常类名+
+  最多 32 帧类名/方法名/行号到应用私有免备份目录，不吞异常、不存消息内容、
+  本地显示不上传，下次启动先显示错误页。审查通过，用户 20:17 CST 批准合并打包。
+- 合并：merge commit ba5890c（保留 GPT 提交 9f71e94），合并推送自动触发打包。
+- 构建：run 52107260283 成功，总时长 25m13s（job 25m10s；上轮 PR #1 为 21m45s，
+  本轮 Java 改动多、runner 波动）。Gradle BUILD SUCCESSFUL in 20m58s，
+  366 tasks 中 170 from cache。CMake 只剩 arm64（buildCMakeRelWithDebInfo[arm64-v8a]
+  唯一，native 编译调用 1630 次）。
+- ccache 本轮仍 0/1630 命中：缓存已恢复（上轮保存的 2.2GB 条目，key 相同），
+  但全部 miss，缓存涨到 2.4/4.0GB。疑似 ccache 默认 compiler_check=mtime，
+  每轮新装 NDK 的 clang mtime 变化导致全部失效；后续可试
+  CCACHE_COMPILERCHECK=content 或 %compiler% -v，待下次改 workflow 时验证，
+  本轮未改构建配置。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-recovery.apk，45,512,039 bytes，
+  包名 org.telegram.messenger.pro，versionName 13.4.6，lib/arm64-v8a 4 个 .so，
+  签名证书指纹 a08d7dc3...29ab 与 release/startup 版完全一致（CERT.RSA 提取比对），
+  可覆盖安装保留数据，sha256 b77be2cdab3abf851db64ba0623ff9cda1bc21723452809c6bf50ab966a93f91。
+- 待真机验证：单账号冷启动 3 次、切号、通知冷启、网络切换；
+  若仍闪退先截图错误页（堆栈为 R8 混淆名，需对照 mapping）再回滚上一版 release。
