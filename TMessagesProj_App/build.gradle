@@ -95,6 +95,9 @@ android {
             debuggable false
             jniDebuggable false
             signingConfig signingConfigs.release
+            // [mod] keep package org.telegram.messenger.pro so the release build
+            // installs over the debug build (same signing key) and keeps data
+            applicationIdSuffix ".pro"
             minifyEnabled true
             shrinkResources true
             multiDexEnabled true

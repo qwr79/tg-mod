@@ -1,4 +1,4 @@
-name: Build Telegram Pro (arm64 debug)
+name: Build Telegram Pro (arm64 release)
 
 # Builds the modified Telegram Android client (official 13.4.6 base + local patches).
 # api_hash is NOT packaged or injected: the user enters it in-app on first launch.
@@ -92,7 +92,7 @@ jobs:
             echo "::warning::KEYSTORE_BASE64 not set, using dummy keystore from repo (test only)"
           fi
 
-      - name: Build arm64 debug APK (package org.telegram.messenger.pro)
+      - name: Build arm64 release APK (package org.telegram.messenger.pro)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -103,7 +103,7 @@ jobs:
           if [ -n "$KEYSTORE_PASSWORD" ]; then
             EXTRA="-PRELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD -PRELEASE_KEY_ALIAS=$KEY_ALIAS -PRELEASE_KEY_PASSWORD=$KEY_PASSWORD"
           fi
-          ./gradlew :TMessagesProj_App:assembleAfatDebug --build-cache --stacktrace $EXTRA
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --build-cache --stacktrace $EXTRA
 
       - name: ccache stats
         if: always()
@@ -112,7 +112,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-pro-arm64-debug
-          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          name: telegram-pro-arm64-release
+          path: TMessagesProj_App/build/outputs/apk/afat/release/*.apk
           if-no-files-found: error
           retention-days: 14
