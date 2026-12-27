@@ -3894,7 +3894,7 @@ void ConnectionsManager::init(uint32_t version, int32_t layer, int32_t apiId, st
     pthread_mutex_lock(&mutex);
     if (initialized) {
         pthread_mutex_unlock(&mutex);
-        if (LOGS_ENABLED) DEBUG_W("account%u: init called again, skipping", instanceNum);
+        if (LOGS_ENABLED) DEBUG_W("account%d: init called again, skipping", instanceNum);
         return;
     }
     initialized = true;
