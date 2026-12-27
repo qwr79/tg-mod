@@ -26,9 +26,14 @@ public final class CrashReportActivity extends Activity {
         title.setTextSize(21);
         root.addView(title);
 
+        String report = getIntent().getStringExtra(REPORT);
+        if (report == null || report.isEmpty()) {
+            report = "未取得崩溃记录。";
+        }
+
         TextView details = new TextView(this);
         details.setText("可以截图发给维护者。此记录仅在本机显示，不会自动上传。\n\n"
-                + getIntent().getStringExtra(REPORT));
+                + report);
         details.setTextIsSelectable(true);
         details.setPadding(0, pad, 0, pad);
         ScrollView scroll = new ScrollView(this);

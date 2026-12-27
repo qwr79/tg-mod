@@ -13,12 +13,24 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /** [mod] Local diagnostics independent of Telegram logging and account state. */
 public final class StartupCrashReport {
-    private static File pending;
+    private static final String FILE_JAVA = "last-java-crash";
+    private static final String FILE_CLASS = "last-java-crash.class";
+    private static final String FILE_STAGE = "startup-stage";
+    private static final String FILE_SHOWN_EXIT = "shown-exit";
+
+    private static File dir;
+    private static File javaFile;
+    private static File classFile;
+    private static File stageFile;
+    private static File shownExitFile;
     private static boolean checked;
+    private static String previousStage;
+    private static volatile String lastStage;
 
     private StartupCrashReport() {}
 
@@ -27,23 +39,23 @@ public final class StartupCrashReport {
             if (Build.VERSION.SDK_INT >= 28 && Process.isIsolated()) {
                 return;
             }
-            Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
-            File dir = context.getNoBackupFilesDir();
-            if (dir == null || pending != null) {
+            File d = context.getNoBackupFilesDir();
+            if (d == null) {
                 return;
             }
-            File file = new File(dir, "last-java-crash");
+            dir = d;
+            javaFile = new File(d, FILE_JAVA);
+            classFile = new File(d, FILE_CLASS);
+            stageFile = new File(d, FILE_STAGE);
+            shownExitFile = new File(d, FILE_SHOWN_EXIT);
+
+            // Read the previous process's final stage before starting to overwrite it.
+            previousStage = readStage(stageFile);
+
+            Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
                 try {
-                    String report;
-                    try {
-                        report = format(error);
-                    } catch (Throwable unavailable) {
-                        report = error.getClass().getName();
-                    }
-                    try (DataOutputStream out = new DataOutputStream(new FileOutputStream(file))) {
-                        out.writeUTF(report);
-                    }
+                    writeCrash(error);
                 } catch (Throwable ignored) {
                     // Even if out of memory or storage, let Android handle the original crash.
                 } finally {
@@ -56,15 +68,32 @@ public final class StartupCrashReport {
                     }
                 }
             });
-            pending = file;
-        } catch (RuntimeException ignored) {
+        } catch (Throwable ignored) {
             // Diagnostics must never be a prerequisite for startup.
         }
     }
 
-    // Messages, thread names and suppressed exceptions can contain private data.
-    // Show the innermost cause first so it fits in a phone screenshot.
-    private static String format(Throwable error) {
+    private static void writeCrash(Throwable error) {
+        String stage = lastStage;
+        String report;
+        try {
+            report = format(error, stage);
+        } catch (Throwable unavailable) {
+            report = error.getClass().getName();
+        }
+        try {
+            writeAtomically(javaFile, out -> out.writeUTF(report));
+        } catch (Throwable ignored) {
+            // Fallback: class name only, plain text.
+            try {
+                writeAtomically(classFile, out -> out.write(error.getClass().getName().getBytes(StandardCharsets.UTF_8)));
+            } catch (Throwable ignored2) {
+                // Nothing more we can do.
+            }
+        }
+    }
+
+    private static String format(Throwable error, String stage) {
         StringBuilder text = new StringBuilder();
         for (int depth = 0; depth < 6; depth++) {
             Throwable cause = error.getCause();
@@ -80,27 +109,155 @@ public final class StartupCrashReport {
             text.append("\n\n").append(frame.getClassName()).append('.')
                     .append(frame.getMethodName()).append("  L").append(frame.getLineNumber());
         }
+        text.append("\n\n最后到达阶段：").append(stage == null ? "（未记录）" : stage);
         return text.substring(0, Math.min(text.length(), 8192));
     }
 
-    public static String take(Context context) {
-        if (checked) {
-            return null;
-        }
-        checked = true; // Never redirect twice, even if deleting the file fails.
-        File file = pending;
+    private static String readStage(File file) {
         try {
             if (file != null && file.isFile()) {
-                try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
-                    return in.readUTF();
-                } finally {
-                    file.delete();
+                byte[] data = readAll(file);
+                if (data != null && data.length > 0) {
+                    return new String(data, StandardCharsets.UTF_8);
                 }
             }
-        } catch (IOException | SecurityException ignored) {
-            // A partial write during process death should not block the next launch.
+        } catch (Throwable ignored) {
         }
-        return Build.VERSION.SDK_INT >= 30 ? lastExit(context) : null;
+        return null;
+    }
+
+    /** Public so that other packages can report progress without touching diagnostics internals. */
+    public static void markStage(String stage) {
+        try {
+            lastStage = stage;
+            if (stageFile != null) {
+                writeAtomically(stageFile, out -> out.write(stage.getBytes(StandardCharsets.UTF_8)));
+            }
+        } catch (Throwable ignored) {
+            // Never let diagnostics fail the app.
+        }
+    }
+
+    private interface Writer {
+        void write(FileOutputStream out) throws IOException;
+    }
+
+    private static void writeAtomically(File target, Writer writer) throws IOException {
+        if (target == null) {
+            throw new IOException("no dir");
+        }
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            writer.write(out);
+            out.getFD().sync();
+        }
+        if (!tmp.renameTo(target)) {
+            // Best-effort cleanup; the target may still be valid from before.
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("rename failed");
+        }
+    }
+
+    private static byte[] readAll(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            long len = file.length();
+            if (len <= 0 || len > 64 * 1024) {
+                return null;
+            }
+            byte[] data = new byte[(int) len];
+            int off = 0;
+            while (off < data.length) {
+                int n = in.read(data, off, data.length - off);
+                if (n < 0) {
+                    break;
+                }
+                off += n;
+            }
+            if (off == 0) {
+                return null;
+            }
+            if (off == data.length) {
+                return data;
+            }
+            byte[] trimmed = new byte[off];
+            System.arraycopy(data, 0, trimmed, 0, off);
+            return trimmed;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static String take(Context context) {
+        try {
+            if (checked) {
+                return null;
+            }
+            checked = true; // Never redirect twice, even if deleting the file fails.
+            if (dir == null) {
+                try {
+                    File d = context.getNoBackupFilesDir();
+                    if (d != null) {
+                        dir = d;
+                        javaFile = new File(d, FILE_JAVA);
+                        classFile = new File(d, FILE_CLASS);
+                        stageFile = new File(d, FILE_STAGE);
+                        shownExitFile = new File(d, FILE_SHOWN_EXIT);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            String javaReport = readAndDeleteJava();
+            if (javaReport != null) {
+                return javaReport;
+            }
+
+            String classReport = readAndDeleteClass();
+            if (classReport != null) {
+                return classReport;
+            }
+
+            return Build.VERSION.SDK_INT >= 30 ? lastExit(context) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String readAndDeleteJava() {
+        try {
+            if (javaFile != null && javaFile.isFile()) {
+                try (DataInputStream in = new DataInputStream(new FileInputStream(javaFile))) {
+                    String report = in.readUTF();
+                    //noinspection ResultOfMethodCallIgnored
+                    javaFile.delete();
+                    return report;
+                } catch (Throwable readFailed) {
+                    //noinspection ResultOfMethodCallIgnored
+                    javaFile.delete();
+                    return null;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String readAndDeleteClass() {
+        try {
+            if (classFile != null && classFile.isFile()) {
+                byte[] data = readAll(classFile);
+                //noinspection ResultOfMethodCallIgnored
+                classFile.delete();
+                if (data != null && data.length > 0) {
+                    return "上次运行时应用意外退出\n\n"
+                            + new String(data, StandardCharsets.UTF_8)
+                            + "\n\n最后到达阶段：" + (previousStage == null ? "（未记录）" : previousStage);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     // A native crash or ANR bypasses the Java handler. Only consider the latest
@@ -135,9 +292,25 @@ public final class StartupCrashReport {
                 default:
                     return null;
             }
-            return exit.getTimestamp() > context.getPackageManager().getPackageInfo(pkg, 0).lastUpdateTime
-                    ? summary : null;
-        } catch (RuntimeException | PackageManager.NameNotFoundException ignored) {
+            long ts = exit.getTimestamp();
+            if (ts <= context.getPackageManager().getPackageInfo(pkg, 0).lastUpdateTime) {
+                return null;
+            }
+            // Watermark: do not show the same exit twice.
+            String lastShown = readStage(shownExitFile);
+            String thisShown = Long.toString(ts);
+            if (thisShown.equals(lastShown)) {
+                return null;
+            }
+            // Persist the watermark before showing so that a crash during display doesn't loop.
+            try {
+                writeAtomically(shownExitFile, out -> out.write(thisShown.getBytes(StandardCharsets.UTF_8)));
+            } catch (Throwable ignored) {
+                // If we can't persist the watermark, prefer to still show the report once.
+            }
+            return summary
+                    + "\n\n最后到达阶段：" + (previousStage == null ? "（未记录）" : previousStage);
+        } catch (Throwable ignored) {
             return null;
         }
     }

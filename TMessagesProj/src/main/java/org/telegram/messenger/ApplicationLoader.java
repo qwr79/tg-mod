@@ -82,6 +82,8 @@ public class ApplicationLoader extends Application {
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
+        StartupCrashReport.install(this);
+        StartupCrashReport.markStage("attachBaseContext");
     }
 
     public static ILocationServiceProvider getLocationServiceProvider() {
@@ -198,6 +200,7 @@ public class ApplicationLoader extends Application {
         if (!ApiCredentials.apply(applicationContext)) {
             return;
         }
+        StartupCrashReport.markStage("postInitApplication_begin");
         applicationInited = true;
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
 
@@ -288,6 +291,7 @@ public class ApplicationLoader extends Application {
             org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext);
             org.telegram.ui.Dictation.DictationLid.ensureOnStartup(applicationContext);
         }), 3000);
+        StartupCrashReport.markStage("postInitApplication_end");
     }
 
     public ApplicationLoader() {
@@ -296,7 +300,7 @@ public class ApplicationLoader extends Application {
 
     @Override
     public void onCreate() {
-        StartupCrashReport.install(this);
+        StartupCrashReport.markStage("app_onCreate_begin");
         applicationLoaderInstance = this;
         try {
             applicationContext = getApplicationContext();
@@ -390,6 +394,7 @@ public class ApplicationLoader extends Application {
 
         LauncherIconController.tryFixLauncherIconIfNeeded();
         ProxyRotationController.init();
+        StartupCrashReport.markStage("app_onCreate_end");
 
         //if (BuildConfig.DEBUG_PRIVATE_VERSION) {
         //    Choreographer60FpsContent.getInstance().addFrameCallback(debugEverySecondChecks, 1);
