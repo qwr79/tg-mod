@@ -379,3 +379,40 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
 - 待真机验证：单账号冷启动；若仍闪退，再次打开截图错误页——应显示
   Java 堆栈（类名/方法名/行号，R8 混淆名）或系统记录，及
   「最后到达阶段」；同一条退出记录不应重复显示。
+
+## 2026-12-27 dsfix 错误页堆栈 + DeepSeek ICCE 诊断增强（dsfix2）
+
+- 用户装 dsfix 后错误页截图：IncompatibleClassChangeError，5 帧
+  （Handler.handleCallback/dispatchMessage/Looper.loopOnce/loop/wj3.run L87），
+  无「最后到达阶段」行。dsfix format() 必带阶段行、旧版 PR#2/#3 format()
+  无阶段行，故该报告大概率是旧版遗留 last-java-crash 被 dsfix 首次 take()
+  读出，dsfix 本体是否仍崩未知；点「重新打开应用」结果待确认。
+- 取证：run 52119703012 无 mapping artifact（此前 workflow 未上传）。
+  dex 解析确认 wj3 = DispatchQueue2（Thread 子类，handler/lock/pending/
+  latch/priority 字段，run 调 Looper.loop），崩溃在某 DispatchQueue2 队列
+  线程执行 Runnable 时，应用帧被 R8 内联进 Handler.handleCallback；
+  能用版 release 的 wj3 同样是 DispatchQueue2。androguard 扫描 dsfix 与
+  能用版全部 dex：无 invokeinterface 调类/invokevirtual 调接口不一致；
+  R8/proguard/gradle 配置与 f5bfc45 零差异。根因未确凿：旧版 format()
+  丢弃异常 message（ICCE message 通常写明期望接口/类与实际类型）与
+  线程名（区分哪个队列），关键证据缺失。
+- DeepSeek（deepseek/icce-fix）：第一轮 aider 整文件输出流停滞被力工终止
+  （未落盘）；第二轮提交 d13990a：报告记录线程名、完整 cause 链
+  （外层到内层最多 6 层）、每层 message 脱敏（去 /storage/ /data/ 等
+  路径片段，限长 500）+ 最多 16 帧，总长 clamp 8000，阶段行保留。
+  第三轮 proguard/workflow 编辑未落盘，力工审查时最小补上（e8b3e3a）：
+  proguard 定向 keep StartupCrashReport/CrashReportActivity（不 keep
+  DispatchQueue/DispatchQueue2，避免掩盖根因）；workflow 上传 mapping
+  artifact（仓库公开，mapping 公开可接受，仅混淆映射无密钥）。
+  审查通过，未动防撤回/闪照/禁止保存、包名、签名。
+- 合并 master d8eec22，构建 run 52127675233 成功，总时长约 26m35s
+  （Gradle 21m36s，366 tasks 170 from cache；ccache 仍 0/1630）。
+  mapping 上传路径写错（afat/release 不存在，warn 未阻断），已改
+  outputs/mapping/**/mapping.txt glob，[skip ci] 推送，下轮构建生效。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-dsfix2.apk，45,515,361 bytes，
+  包名 org.telegram.messenger.pro，lib/arm64-v8a 4 个 .so，签名证书
+  SHA-256 指纹 a08d7dc3...29ab 与能用版一致，StartupCrashReport 已按
+  keep 规则未混淆，sha256 a02f4c4e8e439e4de02691136e861e0eeb635ccf8a5a53f63a7839eb39939dae。
+- 待真机验证：覆盖安装冷启动；若错误页再现，截图须含线程名、ICCE
+  message、cause 链与最后到达阶段——据此定位具体类/方法与队列；
+  若能正常进入，说明 dsfix 本体可能本就没崩（旧报告误报）。
