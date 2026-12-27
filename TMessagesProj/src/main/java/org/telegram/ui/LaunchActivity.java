@@ -407,7 +407,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     protected void onCreate(Bundle savedInstanceState) {
         // [mod] Show the previous failure before re-entering account startup.
         String report = StartupCrashReport.take(this);
+        StartupCrashReport.markStage("launchActivity_onCreate");
         if (report != null || !ApiCredentials.isConfigured(this)) {
+            StartupCrashReport.markStage("launchActivity_redirect");
             redirectedBeforeInit = true;
             super.onCreate(null);
             if (report != null) {
@@ -485,6 +487,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         frameLayout.setClipToPadding(false);
         frameLayout.setClipChildren(false);
         setContentView(frameLayout);
+        StartupCrashReport.markStage("launchActivity_setContentView");
+        AndroidUtilities.runOnUIThread(() -> StartupCrashReport.markStage("launchActivity_first_frame"), 500);
         rootAnimatedInsetsListener = new WindowAnimatedInsetsProvider(frameLayout);
         PipCoordinator.getInstance().onActivityCreate(this, createActivityVisibilityController(false));
 
