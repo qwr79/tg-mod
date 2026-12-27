@@ -140,7 +140,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.stream.Collectors;
 
 import me.vkryl.core.BitwiseUtils;
@@ -1551,7 +1550,7 @@ public class MessagesController extends BaseController implements NotificationCe
         return 0;
     };
 
-    private static final AtomicReferenceArray<MessagesController> Instance = new AtomicReferenceArray<>(UserConfig.MAX_ACCOUNT_COUNT);
+    private static volatile MessagesController[] Instance = new MessagesController[UserConfig.MAX_ACCOUNT_COUNT];
     private static final Object[] lockObjects = new Object[UserConfig.MAX_ACCOUNT_COUNT];
     static {
         for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
@@ -1560,13 +1559,12 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public static MessagesController getInstance(int num) {
-        MessagesController localInstance = Instance.get(num);
+        MessagesController localInstance = Instance[num];
         if (localInstance == null) {
             synchronized (lockObjects[num]) {
-                localInstance = Instance.get(num);
+                localInstance = Instance[num];
                 if (localInstance == null) {
-                    localInstance = new MessagesController(num);
-                    Instance.set(num, localInstance);
+                    Instance[num] = localInstance = new MessagesController(num);
                 }
             }
         }
@@ -1582,8 +1580,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public static SharedPreferences getGlobalNotificationsSettings() {
-        // Global preferences live in the unsuffixed files even when slot 0 is empty.
-        return ApplicationLoader.applicationContext.getSharedPreferences("Notifications", Activity.MODE_PRIVATE);
+        return getInstance(0).notificationsPreferences;
     }
 
     public static SharedPreferences getMainSettings(int account) {
@@ -1591,7 +1588,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public static SharedPreferences getGlobalMainSettings() {
-        return ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+        return getInstance(0).mainPreferences;
     }
 
     public static SharedPreferences getEmojiSettings(int account) {
@@ -1599,7 +1596,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public static SharedPreferences getGlobalEmojiSettings() {
-        return ApplicationLoader.applicationContext.getSharedPreferences("emoji", Activity.MODE_PRIVATE);
+        return getInstance(0).emojiPreferences;
     }
 
     public MessagesController(int num) {
@@ -1607,17 +1604,21 @@ public class MessagesController extends BaseController implements NotificationCe
         ImageLoader.getInstance();
         getMessagesStorage();
         getLocationController();
+        AndroidUtilities.runOnUIThread(() -> {
+            MessagesController messagesController = getMessagesController();
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploaded);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploadFailed);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploadProgressChanged);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileLoaded);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileLoadFailed);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.messageReceivedByServer);
+            getNotificationCenter().addObserver(messagesController, NotificationCenter.updateMessageMedia);
+        });
         addSupportUser();
-        // Publish the cached self along with the controller, even when push or
-        // an immediate switch beats background initialization to getInstance().
-        TLRPC.User self = getUserConfig().getCurrentUser();
-        if (self != null) {
-            putUser(self, true);
-        }
         if (currentAccount == 0) {
-            notificationsPreferences = getGlobalNotificationsSettings();
-            mainPreferences = getGlobalMainSettings();
-            emojiPreferences = getGlobalEmojiSettings();
+            notificationsPreferences = ApplicationLoader.applicationContext.getSharedPreferences("Notifications", Activity.MODE_PRIVATE);
+            mainPreferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            emojiPreferences = ApplicationLoader.applicationContext.getSharedPreferences("emoji", Activity.MODE_PRIVATE);
         } else {
             notificationsPreferences = ApplicationLoader.applicationContext.getSharedPreferences("Notifications" + currentAccount, Activity.MODE_PRIVATE);
             mainPreferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig" + currentAccount, Activity.MODE_PRIVATE);
@@ -1830,19 +1831,6 @@ public class MessagesController extends BaseController implements NotificationCe
         topicsController = new TopicsController(num);
         cacheByChatsController = new CacheByChatsController(num);
         translateController = new TranslateController(this);
-
-        // Post only after construction work so the UI callback cannot wait
-        // on a background constructor while resolving this controller.
-        AndroidUtilities.runOnUIThread(() -> {
-            MessagesController messagesController = getMessagesController();
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploaded);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploadFailed);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileUploadProgressChanged);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileLoaded);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.fileLoadFailed);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.messageReceivedByServer);
-            getNotificationCenter().addObserver(messagesController, NotificationCenter.updateMessageMedia);
-        });
 
         Utilities.globalQueue.postRunnable(() -> {
             enableJoined = notificationsPreferences.getBoolean("EnableContactJoined", true);
@@ -3619,7 +3607,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void updateConfig(final TLRPC.TL_config config) {
         AndroidUtilities.runOnUIThread(() -> {
-            ApplicationLoader.runAfterDialogsDrawn(currentAccount, () -> getDownloadController().loadAutoDownloadConfig(false));
+            getDownloadController().loadAutoDownloadConfig(false);
             loadAppConfig(true);
             checkPeerColors(true);
             remoteConfigLoaded = true;

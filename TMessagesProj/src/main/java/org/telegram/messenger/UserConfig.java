@@ -264,11 +264,11 @@ public class UserConfig extends BaseController {
             TLRPC.User oldUser = currentUser;
             currentUser = user;
             clientUserId = user.id;
-            checkPremiumSelf(oldUser, user, false);
+            checkPremiumSelf(oldUser, user);
         }
     }
 
-    private void checkPremiumSelf(TLRPC.User oldUser, TLRPC.User newUser, boolean restoring) {
+    private void checkPremiumSelf(TLRPC.User oldUser, TLRPC.User newUser) {
         if (oldUser != null && newUser != null && oldUser.premium != newUser.premium) {
             AndroidUtilities.runOnUIThread(() -> {
                 getMessagesController().updatePremium(newUser.premium);
@@ -281,34 +281,18 @@ public class UserConfig extends BaseController {
             });
         } else if (oldUser == null) {
             AndroidUtilities.runOnUIThread(() -> {
-                TLRPC.User user = restoring ? getCurrentUser() : newUser;
-                if (restoring && (user == null || user.id != newUser.id)) {
-                    return;
-                }
-                getMessagesController().updatePremium(user.premium);
+                getMessagesController().updatePremium(newUser.premium);
                 NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.currentUserPremiumStatusChanged);
-                if (restoring) {
-                    ApplicationLoader.runAfterDialogsDrawn(currentAccount, () -> getMediaDataController().checkPremiumPromo());
-                } else {
-                    getMediaDataController().loadPremiumPromo(true);
-                }
+                getMediaDataController().loadPremiumPromo(true);
             });
         }
     }
 
-    public void loadConfig() {
-        Runnable notify = loadConfigForStartup();
-        if (notify != null) {
-            notify.run();
-        }
-    }
-
-    // The account picker and push routing need all identities synchronously. Posting
-    // premium callbacks now would construct secondary controllers on the UI thread.
-    Runnable loadConfigForStartup() {
+    public void
+    loadConfig() {
         synchronized (sync) {
             if (configLoaded) {
-                return null;
+                return;
             }
             SharedPreferences preferences = getPreferences();
             if (currentAccount == 0) {
@@ -389,11 +373,10 @@ public class UserConfig extends BaseController {
                 }
             }
             if (currentUser != null) {
+                checkPremiumSelf(null, currentUser);
                 clientUserId = currentUser.id;
             }
             configLoaded = true;
-            final TLRPC.User user = currentUser;
-            return user == null ? null : () -> checkPremiumSelf(null, user, true);
         }
     }
 
