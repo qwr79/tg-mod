@@ -448,3 +448,11 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
 ## 2026-12-28 dsfix3 真机验证通过
 - 用户 2026-12-28 00:42 CST 确认 dsfix3（原生 MAX_ACCOUNT_COUNT 5→16、每槽独立实例、init 幂等防护）覆盖安装后不再闪退。根因确认：原生槽位冲突竞态 SIGSEGV。
 - 后续待办：启动优化窄范围重引入（跳过空槽需在原生修复后重新评估）、六功能真机测试、固定签名 keystore+Secrets、ccache content 校验命中验证。
+
+## 2026-12-29 AI 整理群组 + 官方图标/名称（aiorganize）
+- 用户指令：AI 整理群组两个都要（自动分类进文件夹 + AI 总结群聊），DeepSeek 写力工审查打包；图标恢复官方原版去 PRO 角标，应用名改回 Telegram（包名 org.telegram.messenger.pro 不变）。
+- DeepSeek（deepseek/ai-organize）：第一轮三文件流式停滞终止，拆小后落盘 AiOrganizeConfig（aiOrganize 私有 prefs，默认 base https://jiuguan.eu.cc/v1、model deepseek-v4.1-flash-1214，key 只存本机不打印）+ AiClient（HttpURLConnection OpenAI 兼容，超时15/90s，错误不含 key）+ AiOrganizeActivity 557 行（设置区、分类预览确认后建/更新 DialogFilter 并同步服务器、总结可复制）。审查修 import/签名、DialogFilter 类型；力工挂入口：manifest 注册、设置页「AI 整理群组」、群聊菜单「AI 总结」（最近100条文本上限12000字）。
+- 图标 38 文件 + strings AppName/AppNameBeta=Telegram 一并合并（66af7a8），未 revert。
+- 合并 master a23cf9c，构建 run 52352303525 成功 11m31s（明显快于此前 21-32m，缓存生效迹象），mapping artifact 已上传。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-aiorganize.apk，45,595,006 bytes，仅 arm64 4 个 .so，签名证书 SHA-256 a08d7dc3...29ab 与 dsfix3 一致可覆盖安装，sha256 51e32623f017c5a61872cec4fbc419479e25019251c9d42faba15f9e424531f1。
+- 待真机验证：填 key、分类预览确认建文件夹、群聊 AI 总结、无 key/网络失败提示、桌面图标与名称变官方版（可能需重启桌面刷新）。
