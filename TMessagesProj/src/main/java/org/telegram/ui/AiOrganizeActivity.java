@@ -53,15 +53,19 @@ public class AiOrganizeActivity extends Activity {
     private EditText baseUrlEdit;
     private EditText apiKeyEdit;
     private EditText modelEdit;
+    private EditText categoriesEdit;
 
     private Button startButton;
     private TextView statusText;
     private TextView previewText;
+    private LinearLayout previewContainer;
     private Button confirmButton;
     private Button cancelButton;
 
     private final Map<String, List<Long>> pendingCategories = new LinkedHashMap<>();
     private final Map<Long, String> pendingTitles = new HashMap<>();
+    private final Set<Long> pendingAssigned = new HashSet<>();
+    private final Set<String> allowedCategories = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,10 +107,12 @@ public class AiOrganizeActivity extends Activity {
             baseUrlEdit = addEditText(root, "baseUrl", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             apiKeyEdit = addEditText(root, "apiKey", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             modelEdit = addEditText(root, "model", InputType.TYPE_CLASS_TEXT);
+            categoriesEdit = addEditText(root, "自定义类别，逗号分隔，可空", InputType.TYPE_CLASS_TEXT);
 
             baseUrlEdit.setText(AiOrganizeConfig.getBaseUrl(this));
             apiKeyEdit.setText(AiOrganizeConfig.getApiKey(this));
             modelEdit.setText(AiOrganizeConfig.getModel(this));
+            categoriesEdit.setText(AiOrganizeConfig.getCategories(this));
 
             Button saveButton = addButton(root, "保存设置");
             saveButton.setOnClickListener(v -> {
@@ -143,6 +149,11 @@ public class AiOrganizeActivity extends Activity {
         previewText.setPadding(0, dp(8), 0, dp(8));
         root.addView(previewText);
 
+        // [mod] 可调预览容器
+        previewContainer = new LinearLayout(this);
+        previewContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(previewContainer);
+
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -159,6 +170,9 @@ public class AiOrganizeActivity extends Activity {
             pendingCategories.clear();
             pendingTitles.clear();
             previewText.setText("");
+            if (previewContainer != null) {
+                previewContainer.removeAllViews();
+            }
             confirmButton.setVisibility(View.GONE);
             cancelButton.setVisibility(View.GONE);
         });
@@ -208,7 +222,8 @@ public class AiOrganizeActivity extends Activity {
             String base = baseUrlEdit.getText().toString().trim();
             String key = apiKeyEdit.getText().toString().trim();
             String model = modelEdit.getText().toString().trim();
-            AiOrganizeConfig.save(this, base, key, model);
+            String categories = categoriesEdit.getText().toString().trim();
+            AiOrganizeConfig.save(this, base, key, model, categories);
         } catch (Throwable t) {
             Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -226,6 +241,9 @@ public class AiOrganizeActivity extends Activity {
             pendingCategories.clear();
             pendingTitles.clear();
             previewText.setText("");
+            if (previewContainer != null) {
+                previewContainer.removeAllViews();
+            }
             confirmButton.setVisibility(View.GONE);
             cancelButton.setVisibility(View.GONE);
 
@@ -264,45 +282,23 @@ public class AiOrganizeActivity extends Activity {
                 return;
             }
 
-            StringBuilder list = new StringBuilder();
-            for (Long id : collectedIds) {
-                String type = collectedTypes.get(id);
-                String title = collectedTitles.get(id);
-                if (title != null && title.length() > 60) {
-                    title = title.substring(0, 60);
-                }
-                list.append(id).append('|').append(type).append('|').append(title).append('\n');
-            }
-
-            String system = "你是一个群组分类助手，只返回 JSON 数组，不要任何解释。";
-            String user = "请把以下群组分类，返回格式: [{\"category\":\"类别名\",\"ids\":[...]}]，最多8类，每个id最多出现一次。\n"
-                    + "每行格式: id|类型|标题\n" + list;
-
             startButton.setEnabled(false);
             startButton.setText("AI 分类中…");
+            statusText.setText("读取最近消息中…");
 
-            final Set<Long> validIds = new HashSet<>(collectedIds);
-            AiClient.chat(this, system, user, new AiClient.Callback() {
-                @Override
-                public void onSuccess(String result) {
-                    if (isFinishing()) return;
-                    runOnUiThread(() -> {
-                        startButton.setEnabled(true);
-                        startButton.setText("开始 AI 分类");
-                        parseOrganizeResult(result, validIds);
+            // [mod] 读取每群最近消息后再分类
+            MessagesStorage.getInstance(account).getRecentDialogTexts(
+                    new ArrayList<>(collectedIds), 5, 80, textsMap -> {
+                        runOnUiThread(() -> {
+                            try {
+                                runOrganizeBatches(collectedIds, collectedTypes, collectedTitles, textsMap);
+                            } catch (Throwable t) {
+                                startButton.setEnabled(true);
+                                startButton.setText("开始 AI 分类");
+                                statusText.setText("异常: " + t.getMessage());
+                            }
+                        });
                     });
-                }
-
-                @Override
-                public void onError(String error) {
-                    if (isFinishing()) return;
-                    runOnUiThread(() -> {
-                        startButton.setEnabled(true);
-                        startButton.setText("开始 AI 分类");
-                        statusText.setText("AI 分类失败: " + error);
-                    });
-                }
-            });
         } catch (Throwable t) {
             startButton.setEnabled(true);
             startButton.setText("开始 AI 分类");
@@ -310,33 +306,277 @@ public class AiOrganizeActivity extends Activity {
         }
     }
 
-    // [mod] tolerant JSON parsing
-    private void parseOrganizeResult(String result, Set<Long> validIds) {
+    // [mod] 分批串行分类
+    private void runOrganizeBatches(List<Long> collectedIds, Map<Long, String> collectedTypes,
+                                    Map<Long, String> collectedTitles,
+                                    Map<Long, ArrayList<String>> textsMap) {
+        final int batchSize = 50;
+        final int totalBatches = (collectedIds.size() + batchSize - 1) / batchSize;
+
+        pendingCategories.clear();
+        pendingAssigned.clear();
+        pendingTitles.clear();
+        for (Long id : collectedIds) {
+            String t = collectedTitles.get(id);
+            pendingTitles.put(id, t != null ? t : String.valueOf(id));
+        }
+
+        // [mod] 解析允许类别集合
+        allowedCategories.clear();
+        String rawCats = categoriesEdit.getText().toString().trim();
+        if (!TextUtils.isEmpty(rawCats)) {
+            String[] parts = rawCats.split("[,，]");
+            for (String p : parts) {
+                String c = p.trim();
+                if (c.length() > 12) c = c.substring(0, 12);
+                if (!TextUtils.isEmpty(c)) allowedCategories.add(c);
+            }
+        }
+
+        final Set<Long> validIds = new HashSet<>(collectedIds);
+        runOrganizeBatch(0, totalBatches, batchSize, collectedIds, collectedTypes,
+                collectedTitles, textsMap, validIds);
+    }
+
+    private void runOrganizeBatch(final int batchIndex, final int totalBatches, final int batchSize,
+                                  final List<Long> collectedIds, final Map<Long, String> collectedTypes,
+                                  final Map<Long, String> collectedTitles,
+                                  final Map<Long, ArrayList<String>> textsMap,
+                                  final Set<Long> validIds) {
+        if (batchIndex >= totalBatches) {
+            finishOrganize();
+            return;
+        }
+
+        int startIdx = batchIndex * batchSize;
+        int endIdx = Math.min(startIdx + batchSize, collectedIds.size());
+
+        StringBuilder list = new StringBuilder();
+        for (int i = startIdx; i < endIdx; i++) {
+            Long id = collectedIds.get(i);
+            String type = collectedTypes.get(id);
+            String title = collectedTitles.get(id);
+            if (title != null && title.length() > 60) {
+                title = title.substring(0, 60);
+            }
+            StringBuilder msgs = new StringBuilder();
+            ArrayList<String> list0 = textsMap != null ? textsMap.get(id) : null;
+            if (list0 != null) {
+                for (int k = 0; k < list0.size(); k++) {
+                    if (k > 0) msgs.append(" / ");
+                    String m = list0.get(k);
+                    if (m == null) m = "";
+                    m = m.replace("\n", " ").replace("\r", " ");
+                    msgs.append(m);
+                }
+            }
+            String msgsStr = msgs.toString();
+            if (msgsStr.length() > 240) {
+                msgsStr = msgsStr.substring(0, 240);
+            }
+            list.append(id).append('|').append(type).append('|')
+                    .append(title != null ? title : "").append('|').append(msgsStr).append('\n');
+        }
+
+        String system = "你是一个群组分类助手，只返回 JSON 数组，不要任何解释。";
+        StringBuilder user = new StringBuilder();
+        user.append("请把以下群组按用途主题细分类，返回 JSON 数组: [{\"category\":\"类别名\",\"ids\":[...]}]。\n");
+        user.append("要求：最多12类；同名或近义类别合并；不要硬塞无关群进大类，拿不准放\"其他\"；每个id最多出现一次，尽量全覆盖。\n");
+        user.append("参考示例（按实际调整）：助力通知、角色卡、资源分享、成人交流、科技资讯、游戏、学习、闲聊、工具机器人、新闻频道。\n");
+        if (!allowedCategories.isEmpty()) {
+            user.append("只能使用以下类别: ");
+            int n = 0;
+            for (String c : allowedCategories) {
+                if (n > 0) user.append('、');
+                user.append(c);
+                n++;
+            }
+            user.append("，其他类别一律归入\"其他\"。\n");
+        }
+        // [mod] 跨批复用已用类别
+        if (!pendingCategories.isEmpty()) {
+            user.append("已用类别: ");
+            int n = 0;
+            for (String c : pendingCategories.keySet()) {
+                if (TextUtils.isEmpty(c)) continue;
+                if (n > 0) user.append('、');
+                user.append(c);
+                n++;
+            }
+            user.append("。请优先复用这些类别名，总类别数(含已用)不超过12类。\n");
+        }
+        user.append("每行格式: id|类型|标题|最近消息\n").append(list);
+
+        statusText.setText("第" + (batchIndex + 1) + "/" + totalBatches + "批分类中…");
+
+        AiClient.chat(this, system, user.toString(), new AiClient.Callback() {
+            @Override
+            public void onSuccess(String result) {
+                if (isFinishing()) return;
+                runOnUiThread(() -> {
+                    try {
+                        parseOrganizeResult(result, validIds, false);
+                        runOrganizeBatch(batchIndex + 1, totalBatches, batchSize, collectedIds,
+                                collectedTypes, collectedTitles, textsMap, validIds);
+                    } catch (Throwable t) {
+                        startButton.setEnabled(true);
+                        startButton.setText("开始 AI 分类");
+                        statusText.setText("解析失败: " + t.getMessage());
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                if (isFinishing()) return;
+                runOnUiThread(() -> {
+                    startButton.setEnabled(true);
+                    startButton.setText("开始 AI 分类");
+                    statusText.setText("AI 分类失败(已完成" + batchIndex + "/" + totalBatches + "批): " + error);
+                });
+            }
+        });
+    }
+
+    // [mod] 全部分批完成：未分配的归入其他并展示预览
+    private void finishOrganize() {
+        startButton.setEnabled(true);
+        startButton.setText("开始 AI 分类");
+
+        List<Long> unassigned = new ArrayList<>();
+        for (Long id : pendingTitles.keySet()) {
+            if (!pendingAssigned.contains(id)) {
+                unassigned.add(id);
+            }
+        }
+        if (!unassigned.isEmpty()) {
+            List<Long> other = pendingCategories.get("其他");
+            if (other == null) {
+                other = new ArrayList<>();
+                pendingCategories.put("其他", other);
+            }
+            for (Long id : unassigned) {
+                if (pendingAssigned.contains(id)) continue;
+                pendingAssigned.add(id);
+                other.add(id);
+            }
+        }
+
+        renderPreview();
+        confirmButton.setVisibility(View.VISIBLE);
+        cancelButton.setVisibility(View.VISIBLE);
+        statusText.setText("分类预览，确认后生效");
+    }
+
+    // [mod] 可调预览渲染
+    private void renderPreview() {
+        if (previewContainer == null) return;
+        previewContainer.removeAllViews();
+        for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
+            String category = entry.getKey();
+            List<Long> ids = entry.getValue();
+            TextView header = new TextView(this);
+            header.setText("【" + category + "】(" + (ids != null ? ids.size() : 0) + ")");
+            header.setTextColor(Color.BLACK);
+            header.setTextSize(14);
+            header.setPadding(0, dp(6), 0, dp(2));
+            previewContainer.addView(header);
+
+            if (ids == null) continue;
+            for (final Long id : ids) {
+                if (id == null) continue;
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView nameView = new TextView(this);
+                String t = pendingTitles.get(id);
+                nameView.setText(t != null ? t : String.valueOf(id));
+                nameView.setTextColor(Color.BLACK);
+                nameView.setTextSize(13);
+                nameView.setLayoutParams(new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(nameView);
+
+                Button categoryBtn = new Button(this);
+                categoryBtn.setText(category);
+                categoryBtn.setAllCaps(false);
+                categoryBtn.setOnClickListener(v -> showCategoryPicker(id, category));
+                row.addView(categoryBtn);
+
+                previewContainer.addView(row);
+            }
+        }
+    }
+
+    // [mod] 类别选择弹窗
+    private void showCategoryPicker(final Long id, final String currentCategory) {
+        final List<String> options = new ArrayList<>(pendingCategories.keySet());
+        if (!options.contains("其他")) {
+            options.add("其他");
+        }
+        final String removeOption = "移出";
+        final List<String> allOptions = new ArrayList<>(options);
+        allOptions.add(removeOption);
+
+        final String[] items = allOptions.toArray(new String[0]);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("选择类别")
+                .setItems(items, (dialog, which) -> {
+                    String chosen = items[which];
+                    // [mod] 从原类别移除
+                    for (Map.Entry<String, List<Long>> e : pendingCategories.entrySet()) {
+                        if (e.getValue() != null) {
+                            e.getValue().remove(id);
+                        }
+                    }
+                    if (!removeOption.equals(chosen)) {
+                        List<Long> target = pendingCategories.get(chosen);
+                        if (target == null) {
+                            target = new ArrayList<>();
+                            pendingCategories.put(chosen, target);
+                        }
+                        if (!target.contains(id)) {
+                            target.add(id);
+                        }
+                    }
+                    renderPreview();
+                })
+                .show();
+    }
+
+    // [mod] tolerant JSON parsing, 支持跨批合并
+    private void parseOrganizeResult(String result, Set<Long> validIds, boolean clearBefore) {
         try {
+            if (clearBefore) {
+                pendingCategories.clear();
+                pendingAssigned.clear();
+            }
             if (result == null) {
-                statusText.setText("AI 返回为空");
                 return;
             }
             int start = result.indexOf('[');
             int end = result.lastIndexOf(']');
             if (start < 0 || end < 0 || end <= start) {
-                statusText.setText("AI 返回格式无法解析");
                 return;
             }
             String json = result.substring(start, end + 1);
             JSONArray array = new JSONArray(json);
 
-            Set<Long> assigned = new HashSet<>();
-            pendingCategories.clear();
-
             for (int i = 0; i < array.length(); i++) {
                 JSONObject obj = array.optJSONObject(i);
                 if (obj == null) continue;
-                String category = obj.optString("category", "");
+                String category = obj.optString("category", "").trim();
                 if (category.length() > 12) {
                     category = category.substring(0, 12);
                 }
-                if (TextUtils.isEmpty(category)) continue;
+                if (TextUtils.isEmpty(category)) {
+                    category = "其他";
+                }
+                // [mod] 不在允许集合的类别归入其他
+                if (!allowedCategories.isEmpty() && !allowedCategories.contains(category)) {
+                    category = "其他";
+                }
 
                 JSONArray ids = obj.optJSONArray("ids");
                 if (ids == null) continue;
@@ -351,32 +591,13 @@ public class AiOrganizeActivity extends Activity {
                     long id = ids.optLong(j, 0);
                     if (id == 0) continue;
                     if (!validIds.contains(id)) continue;
-                    if (assigned.contains(id)) continue;
-                    assigned.add(id);
+                    if (pendingAssigned.contains(id)) continue;
+                    pendingAssigned.add(id);
                     list.add(id);
                 }
             }
-
-            if (pendingCategories.isEmpty()) {
-                statusText.setText("未解析出有效分类");
-                return;
-            }
-
-            StringBuilder preview = new StringBuilder();
-            for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
-                if (entry.getValue().isEmpty()) continue;
-                preview.append("【").append(entry.getKey()).append("】\n");
-                for (Long id : entry.getValue()) {
-                    String t = pendingTitles.get(id);
-                    preview.append("  ").append(t != null ? t : String.valueOf(id)).append('\n');
-                }
-            }
-            previewText.setText(preview.toString());
-            confirmButton.setVisibility(View.VISIBLE);
-            cancelButton.setVisibility(View.VISIBLE);
-            statusText.setText("分类预览，确认后生效");
         } catch (Throwable t) {
-            statusText.setText("解析失败: " + t.getMessage());
+            // [mod] 单批解析失败忽略，继续后续批次
         }
     }
 
@@ -392,6 +613,7 @@ public class AiOrganizeActivity extends Activity {
 
             for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
                 List<Long> ids = entry.getValue();
+                // [mod] 空类别不建文件夹
                 if (ids == null || ids.isEmpty()) continue;
                 String name = entry.getKey();
                 try {
@@ -404,7 +626,8 @@ public class AiOrganizeActivity extends Activity {
 
             confirmButton.setVisibility(View.GONE);
             cancelButton.setVisibility(View.GONE);
-            statusText.setText("完成: 成功 " + success + " 类，失败 " + failed + " 类");
+            statusText.setText("完成: 成功 " + success + " 类，失败 " + failed
+                    + " 类。同名文件夹已更新为本次结果，本次未出现的旧类别文件夹不会自动删除，可在文件夹设置手动删除。");
             Toast.makeText(this, "完成: 成功 " + success + "，失败 " + failed, Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
             Toast.makeText(this, "应用失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -441,14 +664,15 @@ public class AiOrganizeActivity extends Activity {
             filter.alwaysShow = new ArrayList<>();
         }
 
-        // [mod] merge ids dedup
-        Set<Long> existing = new HashSet<>();
-        if (filter.alwaysShow != null) {
-            existing.addAll(filter.alwaysShow);
+        // [mod] 替换：清空后只放本次 ids（去重）
+        if (filter.alwaysShow == null) {
+            filter.alwaysShow = new ArrayList<>();
         }
+        filter.alwaysShow.clear();
+        Set<Long> seen = new HashSet<>();
         for (Long id : ids) {
-            if (id == null || existing.contains(id)) continue;
-            existing.add(id);
+            if (id == null || seen.contains(id)) continue;
+            seen.add(id);
             filter.alwaysShow.add(id);
         }
 
