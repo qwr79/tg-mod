@@ -1717,6 +1717,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int open_forum = 61;
 
     private final static int translate = 62;
+    private final static int ai_summary = 99; // [mod]
     private final static int scheduled = 63;
     private final static int edit_quick_reply = 64;
 
@@ -4084,6 +4085,27 @@ public class ChatActivity extends BaseFragment implements
                     getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of("/settings", dialog_id, null, null, null, false, null, null, null, true, 0, 0, null, false));
                 } else if (id == search) {
                     openSearchWithText(isSupportedTags() ? "" : null);
+                } else if (id == ai_summary) { // [mod] AI summary of recent text messages
+                    try {
+                        StringBuilder sb = new StringBuilder();
+                        int count = 0;
+                        for (int i = messages.size() - 1; i >= 0 && count < 100 && sb.length() < 12000; i--) {
+                            MessageObject mo = messages.get(i);
+                            if (mo == null || mo.messageOwner == null || mo.messageOwner.message == null) continue;
+                            String text = mo.messageOwner.message.trim();
+                            if (text.isEmpty()) continue;
+                            sb.insert(0, text + "\n");
+                            count++;
+                        }
+                        AiOrganizeActivity.pendingSummaryTitle = currentChat != null ? currentChat.title : (currentUser != null ? org.telegram.messenger.UserObject.getUserName(currentUser) : "AI 总结");
+                        AiOrganizeActivity.pendingSummaryText = sb.toString();
+                        Intent intent = new Intent(getParentActivity(), AiOrganizeActivity.class);
+                        intent.putExtra("mode", "summary");
+                        intent.putExtra("account", currentAccount);
+                        getParentActivity().startActivity(intent);
+                    } catch (Exception e) {
+                        org.telegram.messenger.FileLog.e(e);
+                    }
                 } else if (id == translate) {
                     getMessagesController().getTranslateController().setHideTranslateDialog(getDialogId(), false, true);
                     if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
@@ -4497,6 +4519,7 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(boost_group, drawable, LocaleController.getString(ChatObject.isChannelAndNotMegaGroup(currentChat) ? R.string.BoostingBoostChannelMenu : R.string.BoostingBoostGroupMenu));
             }
             translateItem = headerItem.lazilyAddSubItem(translate, R.drawable.msg_translate, LocaleController.getString(R.string.TranslateMessage));
+            headerItem.lazilyAddSubItem(ai_summary, R.drawable.msg_translate, "AI 总结"); // [mod]
             updateTranslateItemVisibility();
             if (currentChat != null && !currentChat.creator && !ChatObject.hasAdminRights(currentChat)) {
                 headerItem.lazilyAddSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportChat));
