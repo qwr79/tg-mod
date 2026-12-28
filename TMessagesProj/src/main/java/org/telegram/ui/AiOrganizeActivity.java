@@ -241,6 +241,9 @@ public class AiOrganizeActivity extends Activity {
             pendingCategories.clear();
             pendingTitles.clear();
             previewText.setText("");
+            if (previewContainer != null) {
+                previewContainer.removeAllViews();
+            }
             confirmButton.setVisibility(View.GONE);
             cancelButton.setVisibility(View.GONE);
 
