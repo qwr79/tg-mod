@@ -456,3 +456,10 @@ api_id：33994260 已写入 `BuildVars.java`；api_hash 是占位符 `REPLACE_WI
 - 合并 master a23cf9c，构建 run 52352303525 成功 11m31s（明显快于此前 21-32m，缓存生效迹象），mapping artifact 已上传。
 - APK：apk/TelegramPro-13.4.6-arm64-pro-aiorganize.apk，45,595,006 bytes，仅 arm64 4 个 .so，签名证书 SHA-256 a08d7dc3...29ab 与 dsfix3 一致可覆盖安装，sha256 51e32623f017c5a61872cec4fbc419479e25019251c9d42faba15f9e424531f1。
 - 待真机验证：填 key、分类预览确认建文件夹、群聊 AI 总结、无 key/网络失败提示、桌面图标与名称变官方版（可能需重启桌面刷新）。
+
+## 2026-12-29 AI 分类改进（aiorganize2）
+- 用户反馈首版分类不好/类别不够细：截图「角色卡AI软件」混入 Muse 助力通知、muse助力群、禁忌之匣、LSP、糖心评论区、Aurora、浅秋分享社、科技圈 Lynx 等无关群。根因：只发群名+类型、最多8类。
+- DeepSeek（deepseek/ai-organize2，四小步）+力工审查补清空旧预览：AiOrganizeConfig 加 categories 自定义类别配置；MessagesStorage 新增 getRecentDialogTexts 只读批量取每群最近文本（storageQueue 内查 messages_v2，单群异常隔离，UI 线程回调）；分类带每群最近5条文本（每条截80字、每群总长截240、只发文本），每批50群串行请求，status 显示批次，单批失败停止提示已完成批数，单批解析失败忽略后未分配统一归「其他」；提示词最多12类、按用途主题细分、近义合并、不硬塞大类、拿不准放其他，跨批提示已用类别优先复用且总数≤12；自定义类别输入框（逗号分隔，存本机），填了只能用这些+其他，不在集合的归其他；预览可调（每群类别按钮弹窗改类别/移出，空类别保留供选择）；确认按调整结果应用，同名文件夹 alwaysShow 替换为本次结果（清旧错分），空类别不建，本次未出现的旧类别文件夹不自动删除、状态文案提示手动删。key 只存本机不进日志。未动防撤回/闪照/禁止保存、包名、签名、原生修复、图标改名。
+- 合并 master 7624e78，构建 run 52360985313 成功 11m49s。
+- APK：apk/TelegramPro-13.4.6-arm64-pro-aiorganize2.apk，45,602,428 bytes，包名 org.telegram.messenger.pro，仅 arm64 4 个 .so，签名证书 SHA-256 a08d7dc3...29ab 与 aiorganize 版一致可覆盖安装，sha256 1bcbaaa6009ca72a97342673b706ed61a189070d27351f4a0daa6ae2f21788e1。
+- 待真机验证：重新分类看类别细度与准确率、预览改类别/移出、自定义类别、确认后同名文件夹替换清错分、旧类别文件夹手动删除提示。
