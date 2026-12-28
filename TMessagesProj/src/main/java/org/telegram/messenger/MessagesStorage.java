@@ -2346,6 +2346,56 @@ public class MessagesStorage extends BaseController {
         });
     }
 
+    public void getRecentDialogTexts(java.util.ArrayList<Long> dialogIds, int perDialog, int maxCharsPerMessage, Utilities.Callback<java.util.Map<Long, java.util.ArrayList<String>>> callback) {
+        if (callback == null) {
+            return;
+        }
+        storageQueue.postRunnable(() -> {
+            java.util.Map<Long, java.util.ArrayList<String>> resultMap = new java.util.HashMap<>();
+            if (dialogIds != null && perDialog > 0) {
+                for (Long dialogIdObj : dialogIds) {
+                    if (dialogIdObj == null) {
+                        continue;
+                    }
+                    long dialogId = dialogIdObj;
+                    java.util.ArrayList<String> texts = new java.util.ArrayList<>();
+                    SQLiteCursor cursor = null;
+                    try {
+                        cursor = database.queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE uid = %d ORDER BY date DESC, mid DESC LIMIT 30", dialogId));
+                        while (cursor.next()) {
+                            if (texts.size() >= perDialog) {
+                                break;
+                            }
+                            NativeByteBuffer data = cursor.byteBufferValue(0);
+                            if (data != null) {
+                                TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                                data.reuse();
+                                if (message != null && message.message != null) {
+                                    String text = message.message.trim();
+                                    if (!text.isEmpty()) {
+                                        if (maxCharsPerMessage > 0 && text.length() > maxCharsPerMessage) {
+                                            text = text.substring(0, maxCharsPerMessage);
+                                        }
+                                        texts.add(text);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        checkSQLException(e);
+                    } finally {
+                        if (cursor != null) {
+                            cursor.dispose();
+                        }
+                    }
+                    resultMap.put(dialogId, texts);
+                }
+            }
+            final java.util.Map<Long, java.util.ArrayList<String>> finalResultMap = resultMap;
+            AndroidUtilities.runOnUIThread(() -> callback.run(finalResultMap));
+        });
+    }
+
     public void updateRanksInLastMessages(long dialogId, long userId, String rank) {
         storageQueue.postRunnable(() -> {
             final ArrayList<Pair<Integer, TLRPC.Message>> messagesToUpdate = new ArrayList<>();
