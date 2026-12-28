@@ -1,0 +1,556 @@
+package org.telegram.ui;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.collection.LongSparseArray;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.AiClient;
+import org.telegram.ui.Components.AiOrganizeConfig;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class AiOrganizeActivity extends Activity {
+
+    // [mod] pending summary payload shared with other screens
+    public static volatile String pendingSummaryTitle;
+    public static volatile String pendingSummaryText;
+
+    private int account;
+    private String mode;
+
+    private EditText baseUrlEdit;
+    private EditText apiKeyEdit;
+    private EditText modelEdit;
+
+    private Button startButton;
+    private TextView statusText;
+    private TextView previewText;
+    private Button confirmButton;
+    private Button cancelButton;
+
+    private final Map<String, List<Long>> pendingCategories = new LinkedHashMap<>();
+    private final Map<Long, String> pendingTitles = new HashMap<>();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            Intent intent = getIntent();
+            mode = intent != null ? intent.getStringExtra("mode") : null;
+            if (mode == null) {
+                mode = "organize";
+            }
+            account = intent != null ? intent.getIntExtra("account", UserConfig.selectedAccount) : UserConfig.selectedAccount;
+
+            LinearLayout root = new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(Color.WHITE);
+            root.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+            ScrollView scrollView = new ScrollView(this);
+            scrollView.setBackgroundColor(Color.WHITE);
+            scrollView.addView(root, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            // [mod] title
+            TextView title = new TextView(this);
+            title.setText("AI 整理群组");
+            title.setTextColor(Color.BLACK);
+            title.setTextSize(20);
+            root.addView(title);
+
+            // [mod] description
+            TextView desc = new TextView(this);
+            desc.setText("会发送群名与部分消息文本到所填接口，key只存本机。");
+            desc.setTextColor(Color.BLACK);
+            desc.setTextSize(13);
+            desc.setPadding(0, dp(8), 0, dp(8));
+            root.addView(desc);
+
+            // [mod] settings section
+            baseUrlEdit = addEditText(root, "baseUrl", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            apiKeyEdit = addEditText(root, "apiKey", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            modelEdit = addEditText(root, "model", InputType.TYPE_CLASS_TEXT);
+
+            baseUrlEdit.setText(AiOrganizeConfig.getBaseUrl());
+            apiKeyEdit.setText(AiOrganizeConfig.getApiKey());
+            modelEdit.setText(AiOrganizeConfig.getModel());
+
+            Button saveButton = addButton(root, "保存设置");
+            saveButton.setOnClickListener(v -> {
+                saveSettings();
+                Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show();
+            });
+
+            statusText = new TextView(this);
+            statusText.setTextColor(Color.BLACK);
+            statusText.setTextSize(14);
+            statusText.setPadding(0, dp(8), 0, dp(8));
+            root.addView(statusText);
+
+            if ("summary".equals(mode)) {
+                buildSummaryUi(root);
+            } else {
+                buildOrganizeUi(root);
+            }
+
+            setContentView(scrollView);
+        } catch (Throwable t) {
+            Toast.makeText(this, "初始化失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // [mod] organize UI
+    private void buildOrganizeUi(LinearLayout root) {
+        startButton = addButton(root, "开始 AI 分类");
+        startButton.setOnClickListener(v -> startOrganize());
+
+        previewText = new TextView(this);
+        previewText.setTextColor(Color.BLACK);
+        previewText.setTextSize(14);
+        previewText.setPadding(0, dp(8), 0, dp(8));
+        root.addView(previewText);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+
+        confirmButton = new Button(this);
+        confirmButton.setText("确认");
+        confirmButton.setVisibility(View.GONE);
+        confirmButton.setOnClickListener(v -> confirmCategories());
+        buttons.addView(confirmButton);
+
+        cancelButton = new Button(this);
+        cancelButton.setText("取消");
+        cancelButton.setVisibility(View.GONE);
+        cancelButton.setOnClickListener(v -> {
+            pendingCategories.clear();
+            pendingTitles.clear();
+            previewText.setText("");
+            confirmButton.setVisibility(View.GONE);
+            cancelButton.setVisibility(View.GONE);
+        });
+        buttons.addView(cancelButton);
+
+        root.addView(buttons);
+    }
+
+    // [mod] summary UI
+    private void buildSummaryUi(LinearLayout root) {
+        TextView titleView = new TextView(this);
+        titleView.setText(pendingSummaryTitle != null ? pendingSummaryTitle : "");
+        titleView.setTextColor(Color.BLACK);
+        titleView.setTextSize(16);
+        titleView.setPadding(0, dp(8), 0, dp(8));
+        root.addView(titleView);
+
+        startButton = addButton(root, "开始 AI 总结");
+        startButton.setOnClickListener(v -> startSummary());
+
+        previewText = new TextView(this);
+        previewText.setTextColor(Color.BLACK);
+        previewText.setTextSize(14);
+        previewText.setTextIsSelectable(true);
+        previewText.setPadding(0, dp(8), 0, dp(8));
+        root.addView(previewText);
+
+        Button copyButton = addButton(root, "复制总结");
+        copyButton.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("summary", previewText.getText()));
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable t) {
+                Toast.makeText(this, "复制失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+
+        // [mod] auto summarize on entry
+        startSummary();
+    }
+
+    private void saveSettings() {
+        try {
+            AiOrganizeConfig.setBaseUrl(baseUrlEdit.getText().toString().trim());
+            AiOrganizeConfig.setApiKey(apiKeyEdit.getText().toString().trim());
+            AiOrganizeConfig.setModel(modelEdit.getText().toString().trim());
+        } catch (Throwable t) {
+            Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // [mod] organize flow
+    private void startOrganize() {
+        try {
+            saveSettings();
+            if (!AiOrganizeConfig.isConfigured()) {
+                statusText.setText("请先填写 apiKey 等设置");
+                return;
+            }
+
+            pendingCategories.clear();
+            pendingTitles.clear();
+            previewText.setText("");
+            confirmButton.setVisibility(View.GONE);
+            cancelButton.setVisibility(View.GONE);
+
+            MessagesController mc = MessagesController.getInstance(account);
+            LongSparseArray<TLRPC.Dialog> dialogs = mc.dialogs_dict;
+            if (dialogs == null) {
+                statusText.setText("没有可整理的群组");
+                return;
+            }
+
+            final List<Long> collectedIds = new ArrayList<>();
+            final Map<Long, String> collectedTypes = new HashMap<>();
+            final Map<Long, String> collectedTitles = new HashMap<>();
+
+            int size = dialogs.size();
+            for (int i = 0; i < size && collectedIds.size() < 200; i++) {
+                TLRPC.Dialog dialog = dialogs.valueAt(i);
+                if (dialog == null) continue;
+                long dialogId = dialog.id;
+                if (dialogId >= 0) continue;
+                long chatId = -dialogId;
+                TLRPC.Chat chat = mc.getChat(chatId);
+                if (chat == null) continue;
+                String title = chat.title;
+                if (TextUtils.isEmpty(title)) continue;
+
+                String type = chat.megagroup ? "群组" : "频道";
+                collectedIds.add(dialogId);
+                collectedTypes.put(dialogId, type);
+                collectedTitles.put(dialogId, title);
+                pendingTitles.put(dialogId, title);
+            }
+
+            if (collectedIds.isEmpty()) {
+                statusText.setText("没有可整理的群组");
+                return;
+            }
+
+            StringBuilder list = new StringBuilder();
+            for (Long id : collectedIds) {
+                String type = collectedTypes.get(id);
+                String title = collectedTitles.get(id);
+                if (title != null && title.length() > 60) {
+                    title = title.substring(0, 60);
+                }
+                list.append(id).append('|').append(type).append('|').append(title).append('\n');
+            }
+
+            String system = "你是一个群组分类助手，只返回 JSON 数组，不要任何解释。";
+            String user = "请把以下群组分类，返回格式: [{\"category\":\"类别名\",\"ids\":[...]}]，最多8类，每个id最多出现一次。\n"
+                    + "每行格式: id|类型|标题\n" + list;
+
+            startButton.setEnabled(false);
+            startButton.setText("AI 分类中…");
+
+            final Set<Long> validIds = new HashSet<>(collectedIds);
+            AiClient.chat(this, system, user, new AiClient.Callback() {
+                @Override
+                public void onSuccess(String result) {
+                    if (isFinishing()) return;
+                    runOnUiThread(() -> {
+                        startButton.setEnabled(true);
+                        startButton.setText("开始 AI 分类");
+                        parseOrganizeResult(result, validIds);
+                    });
+                }
+
+                @Override
+                public void onError(String error) {
+                    if (isFinishing()) return;
+                    runOnUiThread(() -> {
+                        startButton.setEnabled(true);
+                        startButton.setText("开始 AI 分类");
+                        statusText.setText("AI 分类失败: " + error);
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            startButton.setEnabled(true);
+            startButton.setText("开始 AI 分类");
+            statusText.setText("异常: " + t.getMessage());
+        }
+    }
+
+    // [mod] tolerant JSON parsing
+    private void parseOrganizeResult(String result, Set<Long> validIds) {
+        try {
+            if (result == null) {
+                statusText.setText("AI 返回为空");
+                return;
+            }
+            int start = result.indexOf('[');
+            int end = result.lastIndexOf(']');
+            if (start < 0 || end < 0 || end <= start) {
+                statusText.setText("AI 返回格式无法解析");
+                return;
+            }
+            String json = result.substring(start, end + 1);
+            JSONArray array = new JSONArray(json);
+
+            Set<Long> assigned = new HashSet<>();
+            pendingCategories.clear();
+
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj == null) continue;
+                String category = obj.optString("category", "");
+                if (category.length() > 12) {
+                    category = category.substring(0, 12);
+                }
+                if (TextUtils.isEmpty(category)) continue;
+
+                JSONArray ids = obj.optJSONArray("ids");
+                if (ids == null) continue;
+
+                List<Long> list = pendingCategories.get(category);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    pendingCategories.put(category, list);
+                }
+
+                for (int j = 0; j < ids.length(); j++) {
+                    long id = ids.optLong(j, 0);
+                    if (id == 0) continue;
+                    if (!validIds.contains(id)) continue;
+                    if (assigned.contains(id)) continue;
+                    assigned.add(id);
+                    list.add(id);
+                }
+            }
+
+            if (pendingCategories.isEmpty()) {
+                statusText.setText("未解析出有效分类");
+                return;
+            }
+
+            StringBuilder preview = new StringBuilder();
+            for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
+                if (entry.getValue().isEmpty()) continue;
+                preview.append("【").append(entry.getKey()).append("】\n");
+                for (Long id : entry.getValue()) {
+                    String t = pendingTitles.get(id);
+                    preview.append("  ").append(t != null ? t : String.valueOf(id)).append('\n');
+                }
+            }
+            previewText.setText(preview.toString());
+            confirmButton.setVisibility(View.VISIBLE);
+            cancelButton.setVisibility(View.VISIBLE);
+            statusText.setText("分类预览，确认后生效");
+        } catch (Throwable t) {
+            statusText.setText("解析失败: " + t.getMessage());
+        }
+    }
+
+    // [mod] apply categories
+    private void confirmCategories() {
+        try {
+            MessagesController mc = MessagesController.getInstance(account);
+            MessagesStorage storage = MessagesStorage.getInstance(account);
+            NotificationCenter nc = NotificationCenter.getInstance(account);
+
+            int success = 0;
+            int failed = 0;
+
+            for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
+                List<Long> ids = entry.getValue();
+                if (ids == null || ids.isEmpty()) continue;
+                String name = entry.getKey();
+                try {
+                    applyOneCategory(mc, storage, nc, name, ids);
+                    success++;
+                } catch (Throwable t) {
+                    failed++;
+                }
+            }
+
+            confirmButton.setVisibility(View.GONE);
+            cancelButton.setVisibility(View.GONE);
+            statusText.setText("完成: 成功 " + success + " 类，失败 " + failed + " 类");
+            Toast.makeText(this, "完成: 成功 " + success + "，失败 " + failed, Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "应用失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void applyOneCategory(MessagesController mc, MessagesStorage storage, NotificationCenter nc,
+                                  String name, List<Long> ids) {
+        TLRPC.DialogFilter filter = null;
+        ArrayList<TLRPC.DialogFilter> filters = mc.getDialogFilters();
+        if (filters != null) {
+            for (TLRPC.DialogFilter f : filters) {
+                if (f != null && f.id != 0 && name.equals(f.name)) {
+                    filter = f;
+                    break;
+                }
+            }
+        }
+
+        boolean isNew = false;
+        if (filter == null) {
+            isNew = true;
+            filter = new TLRPC.DialogFilter();
+            // [mod] find free id starting from 2
+            int freeId = 2;
+            while (mc.dialogFiltersById != null && mc.dialogFiltersById.get(freeId) != null) {
+                freeId++;
+            }
+            filter.id = freeId;
+            filter.name = name;
+            filter.flags = 0;
+            filter.pendingUnreadCount = -1;
+            filter.unreadCount = -1;
+            filter.alwaysShow = new ArrayList<>();
+        }
+
+        // [mod] merge ids dedup
+        Set<Long> existing = new HashSet<>();
+        if (filter.alwaysShow != null) {
+            existing.addAll(filter.alwaysShow);
+        }
+        for (Long id : ids) {
+            if (id == null || existing.contains(id)) continue;
+            existing.add(id);
+            filter.alwaysShow.add(id);
+        }
+
+        // [mod] save to server
+        TLRPC.TL_messages_updateDialogFilter req = new TLRPC.TL_messages_updateDialogFilter();
+        req.id = filter.id;
+        req.flags |= 1;
+        TLRPC.TL_dialogFilter tlFilter = new TLRPC.TL_dialogFilter();
+        tlFilter.id = filter.id;
+        tlFilter.title = new TLRPC.TL_textWithEntities();
+        tlFilter.title.text = filter.name;
+        tlFilter.title.entities = new ArrayList<>();
+        tlFilter.include_peers = new ArrayList<>();
+        for (Long id : filter.alwaysShow) {
+            TLRPC.InputPeer peer = mc.getInputPeer(id);
+            if (peer != null) {
+                tlFilter.include_peers.add(peer);
+            }
+        }
+        req.filter = tlFilter;
+
+        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+            // [mod] ignore callback result per spec
+        });
+
+        if (isNew) {
+            mc.addFilter(filter, false);
+        }
+        mc.onFilterUpdate(filter);
+
+        storage.saveDialogFilter(filter, false, true);
+        nc.postNotificationName(NotificationCenter.dialogFiltersUpdated);
+    }
+
+    // [mod] summary flow
+    private void startSummary() {
+        try {
+            saveSettings();
+            if (!AiOrganizeConfig.isConfigured()) {
+                statusText.setText("请先填写 apiKey 等设置");
+                return;
+            }
+            String text = pendingSummaryText;
+            if (TextUtils.isEmpty(text)) {
+                statusText.setText("没有可总结的消息");
+                return;
+            }
+
+            String system = "你是一个中文总结助手，用中文分点总结。";
+            String user = "请总结以下内容，包含主要话题、重要信息、待办/链接，分点列出：\n" + text;
+
+            startButton.setEnabled(false);
+            startButton.setText("AI 总结中…");
+
+            AiClient.chat(this, system, user, new AiClient.Callback() {
+                @Override
+                public void onSuccess(String result) {
+                    if (isFinishing()) return;
+                    runOnUiThread(() -> {
+                        startButton.setEnabled(true);
+                        startButton.setText("开始 AI 总结");
+                        previewText.setText(result != null ? result : "");
+                        statusText.setText("总结完成");
+                    });
+                }
+
+                @Override
+                public void onError(String error) {
+                    if (isFinishing()) return;
+                    runOnUiThread(() -> {
+                        startButton.setEnabled(true);
+                        startButton.setText("开始 AI 总结");
+                        statusText.setText("AI 总结失败: " + error);
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            startButton.setEnabled(true);
+            startButton.setText("开始 AI 总结");
+            statusText.setText("异常: " + t.getMessage());
+        }
+    }
+
+    // [mod] helpers
+    private EditText addEditText(LinearLayout parent, String hint, int inputType) {
+        EditText edit = new EditText(this);
+        edit.setHint(hint);
+        edit.setTextColor(Color.BLACK);
+        edit.setHintTextColor(Color.GRAY);
+        edit.setInputType(inputType);
+        parent.addView(edit);
+        return edit;
+    }
+
+    private Button addButton(LinearLayout parent, String text) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        parent.addView(button);
+        return button;
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+}
