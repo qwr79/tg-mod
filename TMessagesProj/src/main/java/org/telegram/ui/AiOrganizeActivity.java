@@ -413,10 +413,10 @@ public class AiOrganizeActivity extends Activity {
 
     private void applyOneCategory(MessagesController mc, MessagesStorage storage, NotificationCenter nc,
                                   String name, List<Long> ids) {
-        TLRPC.DialogFilter filter = null;
-        ArrayList<TLRPC.DialogFilter> filters = mc.getDialogFilters();
+        MessagesController.DialogFilter filter = null;
+        ArrayList<MessagesController.DialogFilter> filters = mc.getDialogFilters();
         if (filters != null) {
-            for (TLRPC.DialogFilter f : filters) {
+            for (MessagesController.DialogFilter f : filters) {
                 if (f != null && f.id != 0 && name.equals(f.name)) {
                     filter = f;
                     break;
@@ -427,7 +427,7 @@ public class AiOrganizeActivity extends Activity {
         boolean isNew = false;
         if (filter == null) {
             isNew = true;
-            filter = new TLRPC.DialogFilter();
+            filter = new MessagesController.DialogFilter();
             // [mod] find free id starting from 2
             int freeId = 2;
             while (mc.dialogFiltersById != null && mc.dialogFiltersById.get(freeId) != null) {
