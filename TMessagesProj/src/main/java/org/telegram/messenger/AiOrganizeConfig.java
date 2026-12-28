@@ -10,10 +10,12 @@ public class AiOrganizeConfig {
     private static final String KEY_BASE_URL = "baseUrl";
     private static final String KEY_API_KEY = "apiKey";
     private static final String KEY_MODEL = "model";
+    private static final String KEY_CATEGORIES = "categories";
 
     private static final String DEFAULT_BASE_URL = "https://jiuguan.eu.cc/v1";
     private static final String DEFAULT_MODEL = "deepseek-v4.1-flash-1214";
     private static final String DEFAULT_API_KEY = "";
+    private static final String DEFAULT_CATEGORIES = "";
 
     private static SharedPreferences prefs(Context context) {
         return context.getApplicationContext()
@@ -33,7 +35,15 @@ public class AiOrganizeConfig {
         return prefs(context).getString(KEY_MODEL, DEFAULT_MODEL);
     }
 
+    public static String getCategories(Context context) {
+        return prefs(context).getString(KEY_CATEGORIES, DEFAULT_CATEGORIES);
+    }
+
     public static void save(Context context, String baseUrl, String apiKey, String model) {
+        save(context, baseUrl, apiKey, model, null);
+    }
+
+    public static void save(Context context, String baseUrl, String apiKey, String model, String categories) {
         SharedPreferences.Editor editor = prefs(context).edit();
         if (baseUrl != null) {
             editor.putString(KEY_BASE_URL, baseUrl);
@@ -43,6 +53,9 @@ public class AiOrganizeConfig {
         }
         if (model != null) {
             editor.putString(KEY_MODEL, model);
+        }
+        if (categories != null) {
+            editor.putString(KEY_CATEGORIES, categories);
         }
         editor.apply();
     }
