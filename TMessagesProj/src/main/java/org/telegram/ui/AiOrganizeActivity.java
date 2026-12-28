@@ -23,6 +23,8 @@ import androidx.collection.LongSparseArray;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.messenger.AiClient;
+import org.telegram.messenger.AiOrganizeConfig;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
@@ -30,8 +32,6 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
-import org.telegram.ui.Components.AiClient;
-import org.telegram.ui.Components.AiOrganizeConfig;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -104,9 +104,9 @@ public class AiOrganizeActivity extends Activity {
             apiKeyEdit = addEditText(root, "apiKey", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             modelEdit = addEditText(root, "model", InputType.TYPE_CLASS_TEXT);
 
-            baseUrlEdit.setText(AiOrganizeConfig.getBaseUrl());
-            apiKeyEdit.setText(AiOrganizeConfig.getApiKey());
-            modelEdit.setText(AiOrganizeConfig.getModel());
+            baseUrlEdit.setText(AiOrganizeConfig.getBaseUrl(this));
+            apiKeyEdit.setText(AiOrganizeConfig.getApiKey(this));
+            modelEdit.setText(AiOrganizeConfig.getModel(this));
 
             Button saveButton = addButton(root, "保存设置");
             saveButton.setOnClickListener(v -> {
@@ -205,9 +205,10 @@ public class AiOrganizeActivity extends Activity {
 
     private void saveSettings() {
         try {
-            AiOrganizeConfig.setBaseUrl(baseUrlEdit.getText().toString().trim());
-            AiOrganizeConfig.setApiKey(apiKeyEdit.getText().toString().trim());
-            AiOrganizeConfig.setModel(modelEdit.getText().toString().trim());
+            String base = baseUrlEdit.getText().toString().trim();
+            String key = apiKeyEdit.getText().toString().trim();
+            String model = modelEdit.getText().toString().trim();
+            AiOrganizeConfig.save(this, base, key, model);
         } catch (Throwable t) {
             Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -217,7 +218,7 @@ public class AiOrganizeActivity extends Activity {
     private void startOrganize() {
         try {
             saveSettings();
-            if (!AiOrganizeConfig.isConfigured()) {
+            if (!AiOrganizeConfig.isConfigured(this)) {
                 statusText.setText("请先填写 apiKey 等设置");
                 return;
             }
@@ -486,7 +487,7 @@ public class AiOrganizeActivity extends Activity {
     private void startSummary() {
         try {
             saveSettings();
-            if (!AiOrganizeConfig.isConfigured()) {
+            if (!AiOrganizeConfig.isConfigured(this)) {
                 statusText.setText("请先填写 apiKey 等设置");
                 return;
             }
