@@ -263,10 +263,9 @@ public class AiOrganizeActivity extends Activity {
                 }
             }
         } catch (Throwable t) {
-            // [mod] fallback conservative defaults if config not ready
+            // [mod] fallback conservative: keep existing names, use a large count so capacity checks block
             folderLimit = 10;
-            existingFolderCount = 0;
-            existingFolderNames.clear();
+            existingFolderCount = Integer.MAX_VALUE / 2;
         }
     }
 
@@ -341,34 +340,49 @@ public class AiOrganizeActivity extends Activity {
             parseAllowedCategories();
             int deletable = countDeletableOldFolders();
             int capacity = folderLimit - (existingFolderCount - deletable);
-            maxAiCategories = Math.min(12, capacity);
-
-            if (capacity < 1) {
-                statusText.setText("文件夹空间不足：现有" + existingFolderCount + "个/上限" + folderLimit
-                        + "，且无可删旧文件夹");
-                new AlertDialog.Builder(this)
-                        .setTitle("文件夹空间不足")
-                        .setMessage("现有文件夹 " + existingFolderCount + " 个，上限 " + folderLimit
-                                + " 个，且没有可删除的旧文件夹。\n请先在 文件夹设置 中手动删除部分文件夹后再试。")
-                        .setPositiveButton("好", null)
-                        .show();
-                return;
-            }
 
             if (!allowedCategories.isEmpty()) {
-                int needed = allowedCategories.size() + (allowedCategories.contains("其他") ? 0 : 1);
-                if (needed > capacity) {
-                    statusText.setText("自定义类别过多：需要" + needed + "个/可用" + capacity);
+                // [mod] only count categories that need NEW folder slots (skip names already existing)
+                int neededNew = 0;
+                for (String c : allowedCategories) {
+                    if (!existingFolderNames.contains(c)) {
+                        neededNew++;
+                    }
+                }
+                boolean otherInAllowed = allowedCategories.contains("其他");
+                boolean otherExists = existingFolderNames.contains("其他");
+                if (!otherInAllowed && !otherExists) {
+                    neededNew++;
+                }
+                if (neededNew > capacity) {
+                    statusText.setText("自定义类别过多：新增需要" + neededNew + "个/可用" + capacity);
                     new AlertDialog.Builder(this)
                             .setTitle("自定义类别过多")
-                            .setMessage("自定义类别 + 其他 需要 " + needed
-                                    + " 个文件夹，当前仅剩 " + capacity + " 个可用空间。\n"
+                            .setMessage("新增文件夹需要 " + neededNew
+                                    + " 个，当前仅剩 " + capacity + " 个可用空间。\n"
                                     + "请减少自定义类别，或先在 文件夹设置 中手动删除旧文件夹后再试。")
                             .setPositiveButton("好", null)
                             .show();
                     return;
                 }
+                maxAiCategories = allowedCategories.size() + (otherInAllowed ? 0 : 1);
+            } else {
+                if (capacity < 1) {
+                    statusText.setText("文件夹空间不足：现有" + existingFolderCount + "个/上限" + folderLimit
+                            + "，且无可删旧文件夹");
+                    new AlertDialog.Builder(this)
+                            .setTitle("文件夹空间不足")
+                            .setMessage("现有文件夹 " + existingFolderCount + " 个，上限 " + folderLimit
+                                    + " 个，且没有可删除的旧文件夹。\n请先在 文件夹设置 中手动删除部分文件夹后再试。")
+                            .setPositiveButton("好", null)
+                            .show();
+                    return;
+                }
+                maxAiCategories = Math.min(12, capacity);
             }
+
+            // [mod] reset per-round delete checkbox state
+            oldFolderDeleteChecked.clear();
 
             pendingCategories.clear();
             pendingTitles.clear();
@@ -590,6 +604,8 @@ public class AiOrganizeActivity extends Activity {
         renderPreview();
         confirmButton.setVisibility(View.VISIBLE);
         cancelButton.setVisibility(View.VISIBLE);
+        // [mod] refresh counts before showing status, without touching maxAiCategories
+        refreshFolderState();
         statusText.setText("分类预览，确认后生效。现有文件夹 " + existingFolderCount + " 个/上限 "
                 + folderLimit + "，本次最多 " + maxAiCategories + " 类");
     }
@@ -883,9 +899,8 @@ public class AiOrganizeActivity extends Activity {
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
             runOnUiThread(() -> {
                 if (error != null) {
-                    statusText.setText("删除失败已中止（已删的已生效）：" + error.text);
-                    confirmButton.setVisibility(View.GONE);
-                    cancelButton.setVisibility(View.GONE);
+                    // [mod] keep preview buttons so user can retry apply
+                    statusText.setText("删除失败已中止（已删的已生效），可再次点击确认重试：" + error.text);
                     return;
                 }
                 try {
@@ -894,9 +909,8 @@ public class AiOrganizeActivity extends Activity {
                     mc.removeFilter(f);
                     storage.deleteDialogFilter(f);
                 } catch (Throwable t) {
-                    statusText.setText("删除后处理失败已中止：" + t.getMessage());
-                    confirmButton.setVisibility(View.GONE);
-                    cancelButton.setVisibility(View.GONE);
+                    // [mod] keep preview buttons so user can retry apply
+                    statusText.setText("删除后处理失败已中止，可再次点击确认重试：" + t.getMessage());
                     return;
                 }
                 deleteOldFolderAt(toDelete, index + 1);
