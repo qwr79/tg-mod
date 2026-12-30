@@ -32,6 +32,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.*;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -248,7 +249,7 @@ public class AiOrganizeActivity extends Activity {
             cancelButton.setVisibility(View.GONE);
 
             MessagesController mc = MessagesController.getInstance(account);
-            LongSparseArray<TLRPC.Dialog> dialogs = mc.dialogs_dict;
+            LongSparseArray<TLGen_Dialog> dialogs = mc.dialogs_dict;
             if (dialogs == null) {
                 statusText.setText("没有可整理的群组");
                 return;
@@ -260,12 +261,12 @@ public class AiOrganizeActivity extends Activity {
 
             int size = dialogs.size();
             for (int i = 0; i < size && collectedIds.size() < 200; i++) {
-                TLRPC.Dialog dialog = dialogs.valueAt(i);
+                TLGen_Dialog dialog = dialogs.valueAt(i);
                 if (dialog == null) continue;
                 long dialogId = dialog.id;
                 if (dialogId >= 0) continue;
                 long chatId = -dialogId;
-                TLRPC.Chat chat = mc.getChat(chatId);
+                TLGen_Chat chat = mc.getChat(chatId);
                 if (chat == null) continue;
                 String title = chat.title;
                 if (TextUtils.isEmpty(title)) continue;
@@ -677,17 +678,16 @@ public class AiOrganizeActivity extends Activity {
         }
 
         // [mod] save to server
-        TLRPC.TL_messages_updateDialogFilter req = new TLRPC.TL_messages_updateDialogFilter();
+        TLMethod_messages_updateDialogFilter req = new TLMethod_messages_updateDialogFilter();
         req.id = filter.id;
-        req.flags |= 1;
-        TLRPC.TL_dialogFilter tlFilter = new TLRPC.TL_dialogFilter();
+        TLGen_DialogFilter_dialogFilter tlFilter = new TLGen_DialogFilter_dialogFilter();
         tlFilter.id = filter.id;
         tlFilter.title = new TLRPC.TL_textWithEntities();
         tlFilter.title.text = filter.name;
         tlFilter.title.entities = new ArrayList<>();
         tlFilter.include_peers = new ArrayList<>();
         for (Long id : filter.alwaysShow) {
-            TLRPC.InputPeer peer = mc.getInputPeer(id);
+            TLGen_InputPeer peer = mc.getInputPeer(id);
             if (peer != null) {
                 tlFilter.include_peers.add(peer);
             }
