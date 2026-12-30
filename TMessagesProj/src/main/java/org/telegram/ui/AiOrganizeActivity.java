@@ -1,6 +1,7 @@
 package org.telegram.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -13,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -67,6 +69,14 @@ public class AiOrganizeActivity extends Activity {
     private final Map<Long, String> pendingTitles = new HashMap<>();
     private final Set<Long> pendingAssigned = new HashSet<>();
     private final Set<String> allowedCategories = new HashSet<>();
+
+    // [mod] folder capacity state
+    private int folderLimit;
+    private int existingFolderCount;
+    private final Set<String> existingFolderNames = new HashSet<>();
+    private int maxAiCategories = 12;
+    // [mod] per-filter.id delete checkbox state (default true)
+    private final Map<Integer, Boolean> oldFolderDeleteChecked = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -230,6 +240,93 @@ public class AiOrganizeActivity extends Activity {
         }
     }
 
+    // [mod] refresh folder limit and existing folders
+    private void refreshFolderState() {
+        try {
+            MessagesController mc = MessagesController.getInstance(account);
+            UserConfig uc = UserConfig.getInstance(account);
+            if (uc.isPremium()) {
+                folderLimit = mc.config.dialogFiltersLimitPremium.get();
+            } else {
+                folderLimit = mc.config.dialogFiltersLimitDefault.get();
+            }
+            existingFolderNames.clear();
+            existingFolderCount = 0;
+            ArrayList<MessagesController.DialogFilter> filters = mc.getDialogFilters();
+            if (filters != null) {
+                for (MessagesController.DialogFilter f : filters) {
+                    if (f == null || f.id == 0) continue;
+                    existingFolderCount++;
+                    if (!TextUtils.isEmpty(f.name)) {
+                        existingFolderNames.add(f.name);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            // [mod] fallback conservative defaults if config not ready
+            folderLimit = 10;
+            existingFolderCount = 0;
+            existingFolderNames.clear();
+        }
+    }
+
+    // [mod] parse custom categories from edit text (dedup, truncated to 12 chars)
+    private void parseAllowedCategories() {
+        allowedCategories.clear();
+        if (categoriesEdit == null) return;
+        String rawCats = categoriesEdit.getText().toString().trim();
+        if (!TextUtils.isEmpty(rawCats)) {
+            String[] parts = rawCats.split("[,，]");
+            for (String p : parts) {
+                String c = p.trim();
+                if (c.length() > 12) c = c.substring(0, 12);
+                if (!TextUtils.isEmpty(c)) allowedCategories.add(c);
+            }
+        }
+    }
+
+    // [mod] old folders: existing id!=0 not reused in current pending categories
+    private List<MessagesController.DialogFilter> getOldFolders() {
+        List<MessagesController.DialogFilter> result = new ArrayList<>();
+        Set<String> reusedNames = new HashSet<>();
+        for (Map.Entry<String, List<Long>> e : pendingCategories.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) {
+                reusedNames.add(e.getKey());
+            }
+        }
+        MessagesController mc = MessagesController.getInstance(account);
+        ArrayList<MessagesController.DialogFilter> filters = mc.getDialogFilters();
+        if (filters != null) {
+            for (MessagesController.DialogFilter f : filters) {
+                if (f == null || f.id == 0) continue;
+                if (!TextUtils.isEmpty(f.name) && reusedNames.contains(f.name)) continue;
+                result.add(f);
+            }
+        }
+        return result;
+    }
+
+    // [mod] count of old folders that can be deleted to make room
+    private int countDeletableOldFolders() {
+        int n = 0;
+        MessagesController mc = MessagesController.getInstance(account);
+        ArrayList<MessagesController.DialogFilter> filters = mc.getDialogFilters();
+        Set<String> reuseNames = new HashSet<>();
+        if (!allowedCategories.isEmpty()) {
+            reuseNames.addAll(allowedCategories);
+            reuseNames.add("其他");
+        }
+        if (filters != null) {
+            for (MessagesController.DialogFilter f : filters) {
+                if (f == null || f.id == 0) continue;
+                if (f.isChatlist()) continue;
+                if (!TextUtils.isEmpty(f.name) && reuseNames.contains(f.name)) continue;
+                n++;
+            }
+        }
+        return n;
+    }
+
     // [mod] organize flow
     private void startOrganize() {
         try {
@@ -237,6 +334,40 @@ public class AiOrganizeActivity extends Activity {
             if (!AiOrganizeConfig.isConfigured(this)) {
                 statusText.setText("请先填写 apiKey 等设置");
                 return;
+            }
+
+            // [mod] refresh folder state and capacity BEFORE reading messages / calling AI
+            refreshFolderState();
+            parseAllowedCategories();
+            int deletable = countDeletableOldFolders();
+            int capacity = folderLimit - (existingFolderCount - deletable);
+            maxAiCategories = Math.min(12, capacity);
+
+            if (capacity < 1) {
+                statusText.setText("文件夹空间不足：现有" + existingFolderCount + "个/上限" + folderLimit
+                        + "，且无可删旧文件夹");
+                new AlertDialog.Builder(this)
+                        .setTitle("文件夹空间不足")
+                        .setMessage("现有文件夹 " + existingFolderCount + " 个，上限 " + folderLimit
+                                + " 个，且没有可删除的旧文件夹。\n请先在 文件夹设置 中手动删除部分文件夹后再试。")
+                        .setPositiveButton("好", null)
+                        .show();
+                return;
+            }
+
+            if (!allowedCategories.isEmpty()) {
+                int needed = allowedCategories.size() + (allowedCategories.contains("其他") ? 0 : 1);
+                if (needed > capacity) {
+                    statusText.setText("自定义类别过多：需要" + needed + "个/可用" + capacity);
+                    new AlertDialog.Builder(this)
+                            .setTitle("自定义类别过多")
+                            .setMessage("自定义类别 + 其他 需要 " + needed
+                                    + " 个文件夹，当前仅剩 " + capacity + " 个可用空间。\n"
+                                    + "请减少自定义类别，或先在 文件夹设置 中手动删除旧文件夹后再试。")
+                            .setPositiveButton("好", null)
+                            .show();
+                    return;
+                }
             }
 
             pendingCategories.clear();
@@ -322,17 +453,8 @@ public class AiOrganizeActivity extends Activity {
             pendingTitles.put(id, t != null ? t : String.valueOf(id));
         }
 
-        // [mod] 解析允许类别集合
-        allowedCategories.clear();
-        String rawCats = categoriesEdit.getText().toString().trim();
-        if (!TextUtils.isEmpty(rawCats)) {
-            String[] parts = rawCats.split("[,，]");
-            for (String p : parts) {
-                String c = p.trim();
-                if (c.length() > 12) c = c.substring(0, 12);
-                if (!TextUtils.isEmpty(c)) allowedCategories.add(c);
-            }
-        }
+        // [mod] 使用 parseAllowedCategories 复用逻辑
+        parseAllowedCategories();
 
         final Set<Long> validIds = new HashSet<>(collectedIds);
         runOrganizeBatch(0, totalBatches, batchSize, collectedIds, collectedTypes,
@@ -382,7 +504,8 @@ public class AiOrganizeActivity extends Activity {
         String system = "你是一个群组分类助手，只返回 JSON 数组，不要任何解释。";
         StringBuilder user = new StringBuilder();
         user.append("请把以下群组按用途主题细分类，返回 JSON 数组: [{\"category\":\"类别名\",\"ids\":[...]}]。\n");
-        user.append("要求：最多12类；同名或近义类别合并；不要硬塞无关群进大类，拿不准放\"其他\"；每个id最多出现一次，尽量全覆盖。\n");
+        // [mod] dynamic category cap
+        user.append("要求：最多").append(maxAiCategories).append("类；同名或近义类别合并；不要硬塞无关群进大类，拿不准放\"其他\"；每个id最多出现一次，尽量全覆盖。\n");
         user.append("参考示例（按实际调整）：助力通知、角色卡、资源分享、成人交流、科技资讯、游戏、学习、闲聊、工具机器人、新闻频道。\n");
         if (!allowedCategories.isEmpty()) {
             user.append("只能使用以下类别: ");
@@ -404,7 +527,8 @@ public class AiOrganizeActivity extends Activity {
                 user.append(c);
                 n++;
             }
-            user.append("。请优先复用这些类别名，总类别数(含已用)不超过12类。\n");
+            // [mod] dynamic total cap
+            user.append("。请优先复用这些类别名，总类别数(含已用)不超过").append(maxAiCategories).append("类。\n");
         }
         user.append("每行格式: id|类型|标题|最近消息\n").append(list);
 
@@ -466,7 +590,8 @@ public class AiOrganizeActivity extends Activity {
         renderPreview();
         confirmButton.setVisibility(View.VISIBLE);
         cancelButton.setVisibility(View.VISIBLE);
-        statusText.setText("分类预览，确认后生效");
+        statusText.setText("分类预览，确认后生效。现有文件夹 " + existingFolderCount + " 个/上限 "
+                + folderLimit + "，本次最多 " + maxAiCategories + " 类");
     }
 
     // [mod] 可调预览渲染
@@ -508,6 +633,46 @@ public class AiOrganizeActivity extends Activity {
                 previewContainer.addView(row);
             }
         }
+
+        // [mod] old folders section
+        renderOldFoldersSection();
+    }
+
+    // [mod] render old folders delete section
+    private void renderOldFoldersSection() {
+        if (previewContainer == null) return;
+        List<MessagesController.DialogFilter> oldFolders = getOldFolders();
+        if (oldFolders.isEmpty()) return;
+
+        TextView header = new TextView(this);
+        header.setText("旧文件夹（勾选的将在应用时删除，只删文件夹不退群不删聊天）");
+        header.setTextColor(Color.BLACK);
+        header.setTextSize(14);
+        header.setPadding(0, dp(12), 0, dp(4));
+        previewContainer.addView(header);
+
+        for (final MessagesController.DialogFilter f : oldFolders) {
+            if (f.isChatlist()) {
+                TextView tv = new TextView(this);
+                tv.setText(f.name + "（共享文件夹，请在文件夹设置删除）");
+                tv.setTextColor(Color.GRAY);
+                tv.setTextSize(13);
+                tv.setPadding(0, dp(2), 0, dp(2));
+                previewContainer.addView(tv);
+            } else {
+                CheckBox cb = new CheckBox(this);
+                Boolean stored = oldFolderDeleteChecked.get(f.id);
+                boolean checked = stored == null ? true : stored;
+                cb.setChecked(checked);
+                cb.setText("删除旧文件夹：" + f.name);
+                cb.setTextColor(Color.BLACK);
+                cb.setTextSize(13);
+                cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                    oldFolderDeleteChecked.put(f.id, isChecked);
+                });
+                previewContainer.addView(cb);
+            }
+        }
     }
 
     // [mod] 类别选择弹窗
@@ -521,7 +686,7 @@ public class AiOrganizeActivity extends Activity {
         allOptions.add(removeOption);
 
         final String[] items = allOptions.toArray(new String[0]);
-        new android.app.AlertDialog.Builder(this)
+        new AlertDialog.Builder(this)
                 .setTitle("选择类别")
                 .setItems(items, (dialog, which) -> {
                     String chosen = items[which];
@@ -579,6 +744,25 @@ public class AiOrganizeActivity extends Activity {
                     category = "其他";
                 }
 
+                // [mod] 强制类别上限：新类别仅在预留"其他"位后允许，否则归入其他
+                boolean isOther = "其他".equals(category);
+                boolean isNew = !pendingCategories.containsKey(category);
+                if (isNew && !isOther) {
+                    int currentSize = pendingCategories.size();
+                    boolean otherAlreadyExists = pendingCategories.containsKey("其他");
+                    boolean canAddNew;
+                    if (maxAiCategories <= 1) {
+                        canAddNew = false;
+                    } else if (otherAlreadyExists) {
+                        canAddNew = currentSize < maxAiCategories;
+                    } else {
+                        canAddNew = currentSize < maxAiCategories - 1;
+                    }
+                    if (!canAddNew) {
+                        category = "其他";
+                    }
+                }
+
                 JSONArray ids = obj.optJSONArray("ids");
                 if (ids == null) continue;
 
@@ -602,8 +786,126 @@ public class AiOrganizeActivity extends Activity {
         }
     }
 
-    // [mod] apply categories
+    // [mod] apply categories with capacity validation + optional old-folder deletion
     private void confirmCategories() {
+        try {
+            // [mod] re-validate capacity before applying
+            refreshFolderState();
+
+            int newCount = 0;
+            int reuseCount = 0;
+            for (Map.Entry<String, List<Long>> entry : pendingCategories.entrySet()) {
+                List<Long> ids = entry.getValue();
+                if (ids == null || ids.isEmpty()) continue;
+                String name = entry.getKey();
+                if (existingFolderNames.contains(name)) {
+                    reuseCount++;
+                } else {
+                    newCount++;
+                }
+            }
+
+            List<MessagesController.DialogFilter> oldFolders = getOldFolders();
+            final List<MessagesController.DialogFilter> toDelete = new ArrayList<>();
+            List<String> toDeleteNames = new ArrayList<>();
+            for (MessagesController.DialogFilter f : oldFolders) {
+                if (f.isChatlist()) continue;
+                Boolean stored = oldFolderDeleteChecked.get(f.id);
+                boolean checked = stored == null ? true : stored;
+                if (checked) {
+                    toDelete.add(f);
+                    toDeleteNames.add(f.name);
+                }
+            }
+
+            int totalAfter = existingFolderCount - toDelete.size() + newCount;
+            if (totalAfter > folderLimit) {
+                new AlertDialog.Builder(this)
+                        .setTitle("超过文件夹上限")
+                        .setMessage("现有文件夹 " + existingFolderCount + " 个，勾选删除 " + toDelete.size()
+                                + " 个，本次新增 " + newCount + " 个，应用后 " + totalAfter
+                                + " 个，超过上限 " + folderLimit + " 个。\n"
+                                + "请勾选删除更多旧文件夹或合并类别。")
+                        .setPositiveButton("好", null)
+                        .show();
+                return;
+            }
+
+            // [mod] confirm summary dialog
+            StringBuilder msg = new StringBuilder();
+            if (!toDelete.isEmpty()) {
+                msg.append("将删除 ").append(toDelete.size()).append(" 个旧文件夹：");
+                for (int i = 0; i < toDeleteNames.size(); i++) {
+                    if (i > 0) msg.append("、");
+                    msg.append(toDeleteNames.get(i));
+                }
+                msg.append("\n");
+            } else {
+                msg.append("将删除 0 个旧文件夹\n");
+            }
+            msg.append("新增 ").append(newCount).append(" 个\n");
+            msg.append("复用更新 ").append(reuseCount).append(" 个\n");
+            msg.append("应用后总数 ").append(totalAfter).append("/上限 ").append(folderLimit).append("\n");
+            msg.append("删除只删文件夹，不退群、不删聊天记录。");
+
+            new AlertDialog.Builder(this)
+                    .setTitle("确认应用分类")
+                    .setMessage(msg.toString())
+                    .setPositiveButton("确认", (dialog, which) ->
+                            deleteOldFoldersThenApply(toDelete))
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "应用失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // [mod] sequentially delete old folders, then apply categories
+    private void deleteOldFoldersThenApply(final List<MessagesController.DialogFilter> toDelete) {
+        if (toDelete == null || toDelete.isEmpty()) {
+            applyAllCategories(0);
+            return;
+        }
+        deleteOldFolderAt(toDelete, 0);
+    }
+
+    private void deleteOldFolderAt(final List<MessagesController.DialogFilter> toDelete, final int index) {
+        if (index >= toDelete.size()) {
+            applyAllCategories(toDelete.size());
+            return;
+        }
+        final MessagesController.DialogFilter f = toDelete.get(index);
+        statusText.setText("删除旧文件夹 " + (index + 1) + "/" + toDelete.size() + "：" + f.name);
+
+        TLMethod_messages_updateDialogFilter req = new TLMethod_messages_updateDialogFilter();
+        // [mod] only id set => official delete flow
+        req.id = f.id;
+        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+            runOnUiThread(() -> {
+                if (error != null) {
+                    statusText.setText("删除失败已中止（已删的已生效）：" + error.text);
+                    confirmButton.setVisibility(View.GONE);
+                    cancelButton.setVisibility(View.GONE);
+                    return;
+                }
+                try {
+                    MessagesController mc = MessagesController.getInstance(account);
+                    MessagesStorage storage = MessagesStorage.getInstance(account);
+                    mc.removeFilter(f);
+                    storage.deleteDialogFilter(f);
+                } catch (Throwable t) {
+                    statusText.setText("删除后处理失败已中止：" + t.getMessage());
+                    confirmButton.setVisibility(View.GONE);
+                    cancelButton.setVisibility(View.GONE);
+                    return;
+                }
+                deleteOldFolderAt(toDelete, index + 1);
+            });
+        });
+    }
+
+    // [mod] apply all categories (after deletions)
+    private void applyAllCategories(final int deletedCount) {
         try {
             MessagesController mc = MessagesController.getInstance(account);
             MessagesStorage storage = MessagesStorage.getInstance(account);
@@ -628,7 +930,8 @@ public class AiOrganizeActivity extends Activity {
             confirmButton.setVisibility(View.GONE);
             cancelButton.setVisibility(View.GONE);
             statusText.setText("完成: 成功 " + success + " 类，失败 " + failed
-                    + " 类。同名文件夹已更新为本次结果，本次未出现的旧类别文件夹不会自动删除，可在文件夹设置手动删除。");
+                    + " 类，删除旧文件夹 " + deletedCount
+                    + " 个。同名文件夹已更新为本次结果，本次未出现的旧类别文件夹不会自动删除，可在文件夹设置手动删除。");
             Toast.makeText(this, "完成: 成功 " + success + "，失败 " + failed, Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
             Toast.makeText(this, "应用失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
